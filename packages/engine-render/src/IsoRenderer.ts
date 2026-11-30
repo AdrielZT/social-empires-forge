@@ -1617,12 +1617,12 @@ export class IsoRenderer {
           unitHits.push(vis);
         }
       } else {
-        // 1. Exact isometric footprint diamond check `[tx, tx + width) x [ty, ty + height)`
+        // 1. Exact isometric footprint diamond check matching OccupancyGrid (`[tx - width + 0.5, tx + 0.5] x [ty - height + 0.5, ty + 0.5]`)
         const inFootprint =
-          clickTile.tx >= vis.data.tx - 0.15 &&
-          clickTile.tx <= vis.data.tx + vis.data.width + 0.15 &&
-          clickTile.ty >= vis.data.ty - 0.15 &&
-          clickTile.ty <= vis.data.ty + vis.data.height + 0.15;
+          clickTile.tx >= vis.data.tx - vis.data.width + 0.5 &&
+          clickTile.tx <= vis.data.tx + 0.5 &&
+          clickTile.ty >= vis.data.ty - vis.data.height + 0.5 &&
+          clickTile.ty <= vis.data.ty + 0.5;
 
         if (inFootprint) {
           bldgHits.push(vis);
