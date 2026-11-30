@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tileToScreen } from "@sef/shared-types";
 import {
   CameraController,
+  IsoRenderer,
   computeAnimationFrameIndex,
   directionFrame,
   directionScaleX
@@ -43,5 +44,52 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     expect(quad).toHaveLength(4);
     expect(Number.isFinite(quad[0].tx)).toBe(true);
     expect(Number.isFinite(quad[2].ty)).toBe(true);
+  });
+
+  it("removes window keydown, keyup, and blur listeners on destroy() without leaking", () => {
+    const activeListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const addEventListener = vi.fn((type: string, fn: EventListenerOrEventListenerObject) => {
+      let set = activeListeners.get(type);
+      if (!set) {
+        set = new Set();
+        activeListeners.set(type, set);
+      }
+      set.add(fn);
+    });
+    const removeEventListener = vi.fn((type: string, fn: EventListenerOrEventListenerObject) => {
+      activeListeners.get(type)?.delete(fn);
+    });
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { addEventListener, removeEventListener };
+
+    try {
+      const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+      const canvas = { addEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+      const renderer = new IsoRenderer(hostEl);
+
+      (renderer as unknown as { bindInput: (c: HTMLCanvasElement) => void }).bindInput(canvas);
+
+      expect(activeListeners.get("keydown")?.size).toBe(1);
+      expect(activeListeners.get("keyup")?.size).toBe(1);
+      expect(activeListeners.get("blur")?.size).toBe(1);
+
+      renderer.destroy();
+
+      expect(activeListeners.get("keydown")?.size).toBe(0);
+      expect(activeListeners.get("keyup")?.size).toBe(0);
+      expect(activeListeners.get("blur")?.size).toBe(0);
+      expect(removeEventListener).toHaveBeenCalledTimes(3);
+
+      // Idempotent on repeated destroy()
+      renderer.destroy();
+      expect(removeEventListener).toHaveBeenCalledTimes(3);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
   });
 });

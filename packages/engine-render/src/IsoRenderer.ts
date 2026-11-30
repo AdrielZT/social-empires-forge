@@ -282,6 +282,9 @@ export class IsoRenderer {
   private visibleCount = 0;
   private destroyed = false;
   private resizeObserver: ResizeObserver | null = null;
+  private windowKeyDownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private windowKeyUpHandler: ((e: KeyboardEvent) => void) | null = null;
+  private windowBlurHandler: (() => void) | null = null;
   private rendererType = "initializing";
 
   constructor(hostEl: HTMLElement, callbacks: IsoRendererCallbacks = {}, assetsBaseUrl = "/assets") {
@@ -1533,14 +1536,18 @@ export class IsoRenderer {
       this.keysPressed.clear();
     };
 
+    this.windowKeyDownHandler = onKeyDown;
+    this.windowKeyUpHandler = onKeyUp;
+    this.windowBlurHandler = onBlur;
+
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("contextmenu", onContextMenu);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", this.windowKeyDownHandler);
+    window.addEventListener("keyup", this.windowKeyUpHandler);
+    window.addEventListener("blur", this.windowBlurHandler);
   }
 
   private drawHoverOverlay(tx: number, ty: number): void {
@@ -1690,6 +1697,19 @@ export class IsoRenderer {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.windowKeyDownHandler) {
+      window.removeEventListener("keydown", this.windowKeyDownHandler);
+      this.windowKeyDownHandler = null;
+    }
+    if (this.windowKeyUpHandler) {
+      window.removeEventListener("keyup", this.windowKeyUpHandler);
+      this.windowKeyUpHandler = null;
+    }
+    if (this.windowBlurHandler) {
+      window.removeEventListener("blur", this.windowBlurHandler);
+      this.windowBlurHandler = null;
+    }
+    this.keysPressed.clear();
     this.resizeObserver?.disconnect();
     this.atlasLoader.destroy();
     this.app?.destroy(true);
