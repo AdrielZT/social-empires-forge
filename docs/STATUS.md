@@ -1,27 +1,27 @@
 # Estado del Proyecto — Social Empires Forge
 
-Última actualización: 2026-12-03
+- **Última actualización:** 2026-12-03 (referencia: `main` @ `d404cea`, rama de cierre `docs/status-2026-12-03`)
 
-## Cerrado Recientemente
+## Cerrado en esta jornada
 
-1. **Auditoría técnica (`docs/ARCHITECTURE.md`, commit `20353e3`):**
-   - Documentación de solo lectura del stack actual, secuencia de arranque, las 3 capas del juego, trazabilidad de flujos críticos, mapa de deuda técnica (`[CÓDIGO MUERTO SOSPECHOSO]` / `[COMPORTAMIENTO INCIERTO]`) y fronteras de seguridad.
-2. **Reglas operativas (`AGENTS.md`, PR #1 / `8c5ebbc`):**
-   - Definición del flujo obligatorio de lectura previa, reglas estrictas de ramas (prohibido trabajar directo en `main`), regla de cambio mínimo para "God Files", aislamiento entre capas y verificación de paridad con GitHub Pages (`IS_STATIC_MODE=true`).
-3. **Fix de hitbox de edificios (`packages/engine-render/src/IsoRenderer.ts`, PR #2 / `cce7ea9`):**
-   - Alineación del chequeo de footprint en `IsoRenderer.pickEntityAtWorld()` con `OccupancyGrid` (`[tx - width + 0.5, tx + 0.5] × [ty - height + 0.5, ty + 0.5]`), corrigiendo el desfase de picking en edificios multi-tile.
-4. **Fix de fuga de listeners globales (`packages/engine-render/src/IsoRenderer.ts` y `render.test.ts`, PR #3 / `6d00867`):**
-   - Almacenamiento de las referencias `windowKeyDownHandler`, `windowKeyUpHandler` y `windowBlurHandler` en `IsoRenderer.bindInput()` y su eliminación en `IsoRenderer.destroy()` junto con limpieza de `keysPressed`.
-   - Añadido test unitario de regresión e idempotencia en `packages/engine-render/src/render.test.ts` (4/4 tests pasando) y validado `pnpm build:pages`.
-5. **Verificación y cobertura unitaria en `packages/engine-sim` (`packages/engine-sim/src/index.test.ts`, rama `test/engine-sim-setup`):**
-   - Auditado Vitest (`pnpm --filter @sef/engine-sim test`) y ampliada la cobertura directa sobre `FixedStepClock`, `OccupancyGrid`, `economy/formulas.ts`, `SquadManager.ts` (`UnitOccupancyMap`, separación suave) y `Pathfinder.ts` (formaciones, esquinas diagonales y penalización por ocupación), quedando 32/32 tests pasando en 4 suites junto con `BattleEngine.ts` y `applyCommand.ts`.
+- **PR #6 (`d404cea` / `3fcec4c`) — Cobertura unitaria en `packages/engine-sim`:**
+  - Auditada la ejecución de Vitest (`pnpm --filter @sef/engine-sim test`), verificación completa del workspace (`pnpm test` y `pnpm typecheck`) y build estático de GitHub Pages (`pnpm build:pages`).
+  - Ampliado `packages/engine-sim/src/index.test.ts` con pruebas unitarias directas sobre `FixedStepClock`, `OccupancyGrid`, `economy/formulas.ts`, `combat/SquadManager.ts` (`UnitOccupancyMap`, `SquadGroup`, `applySoftUnitSeparation`) y `pathfinding/Pathfinder.ts` (bloqueo de esquinas diagonales, rodeo por ocupación y formaciones), pasando de 24 a 32 tests en verde en 4 suites (`index.test.ts`, `simulation.test.ts`, `fidelity-1407.test.ts`, `gameplay-1407.test.ts`).
+- **Hitos previos consolidados en `main`:**
+  - PR #5 (`193a39f`): skill de relevo `.agent/skills/cierre-jornada/SKILL.md`.
+  - PR #4 (`ad213b8`): creación inicial de `docs/STATUS.md`.
+  - PR #3 (`d8d5735`): corrección de fuga de listeners globales de `window` en `packages/engine-render/src/IsoRenderer.ts` y test en `packages/engine-render/src/render.test.ts`.
+  - PR #2 (`35c132f`): alineación del footprint de picking de edificios en `packages/engine-render/src/IsoRenderer.ts`.
 
-## Próximo Paso
+## Pendientes y problemas conocidos
 
-- **[PRIORIDAD 1] Interpolación `renderAlpha` y limpieza del argumento muerto `_alpha`:**
-  - Auditar `GameController.syncRendererSnapshot(_alpha)` y el uso de `this.renderAlpha` en `IsoRenderer.ts` respetando la frontera de aislamiento entre orquestación y renderizado.
+- Interpolación `renderAlpha` inconsistente y argumento muerto `_alpha` en `GameController.syncRendererSnapshot(_alpha)` (`apps/web/src/engine/GameController.ts`) frente a `IsoRenderer.setEntities()` / `onRenderFrame()` (`packages/engine-render/src/IsoRenderer.ts`).
+- Código muerto sospechoso documentado en `docs/ARCHITECTURE.md`: `IsoRendererCallbacks.onEntitySelect`, `ActiveModal` `"empires"` y `boxSelectInVillage` / `setBoxSelectInVillage`.
+- Divergencias entre modo servidor local (`apps/server/src/index.ts`) y modo estático GitHub Pages (`apps/web/src/api/gameApi.ts`), cachés mutables globales en `gameApi.ts` y comportamiento asimétrico de `adminMode` en `packages/engine-sim/src/commands/applyCommand.ts`.
+- Paquetes sin tests unitarios propios aún: `apps/web`, `packages/engine-audio` y `tools/asset-pipeline`; pruebas E2E (`pnpm test:e2e`) no ejecutadas en esta jornada.
 
-## Pendientes Conocidos (Referencia en `docs/ARCHITECTURE.md`)
+## Primer paso para la próxima jornada
 
-- Limpieza de código muerto sospechoso (`IsoRendererCallbacks.onEntitySelect`, `ActiveModal` `"empires"`, `boxSelectInVillage`).
-- Divergencias entre modo servidor local y modo estático (`gameApi.ts` vs `apps/server/src/index.ts`, cachés globales y `adminMode` en `applyCommand.ts`).
+- **Rama sugerida:** `fix/render-alpha-interpolation`
+- **Tarea atómica:** Auditar y corregir la sincronización de `renderAlpha` eliminando el parámetro muerto `_alpha` de `GameController.syncRendererSnapshot()` y asegurando coherencia con `IsoRenderer.setRenderAlpha()` / `positionEntityVisual()` sin mezclar lógica de simulación (`packages/engine-sim/**`).
+- **Archivos objetivo:** `apps/web/src/engine/GameController.ts`, `packages/engine-render/src/IsoRenderer.ts` y `packages/engine-render/src/render.test.ts`.
