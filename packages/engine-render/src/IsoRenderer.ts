@@ -13,6 +13,9 @@ import { AtlasLoader, type LoadedSpriteAtlas } from "./AtlasLoader.js";
 import { CameraController } from "./CameraController.js";
 
 const SUBCAT_BUILDING_FARM = 122;
+const SUBCAT_BUILDING_RANCH = 123;
+const SUBCAT_RESOURCE_TREE = 125;
+const BIOME_TREE_SPRITES = new Set(["arbol1", "arbol2", "arbol3"]);
 
 export interface RenderEntityData {
   uid: number;
@@ -1268,13 +1271,7 @@ export class IsoRenderer {
         flipX = -1;
       }
 
-      if ((animMode === "loop" || bState === "loop") && anim.frames.length > 1) {
-        // Canonical nested-animated buildings (Dragon Nest 1233_criadero, Monster Nest 1255_monsternest, etc.)
-        vis.animElapsed += dtSec;
-        const fps = Math.max(4, Math.min(30, atlas.meta.fps || 14));
-        const idx = Math.floor(vis.animElapsed * fps) % anim.frames.length;
-        frameKey = anim.frames[idx]!;
-      } else if ((animMode === "farm" || subcat === SUBCAT_BUILDING_FARM) && anim.frames.length >= 22) {
+      if ((animMode === "farm" || subcat === SUBCAT_BUILDING_FARM) && anim.frames.length >= 22) {
         // Canonical `IsoElement.as:1065-1111`: 45-frame farm SWF timeline
         // 0=empty, 1..20=male sowing, 21..42=female sowing, 43=male ready, 44=female ready
         if (bState === "working_male") {
@@ -1295,12 +1292,21 @@ export class IsoRenderer {
         } else {
           frameKey = anim.frames[0]!;
         }
-      } else if ((animMode === "tree" || subcat === 125) && anim.frames.length > 1) {
+      } else if (
+        (animMode === "tree" || subcat === SUBCAT_RESOURCE_TREE || BIOME_TREE_SPRITES.has(vis.data.imgName)) &&
+        anim.frames.length > 1
+      ) {
         // Canonical `IsoElement.as`: tree frame corresponds to biome skin index
         const idx = Math.abs(vis.data.biomeIndex ?? 0) % anim.frames.length;
         frameKey = anim.frames[idx]!;
-      } else if ((animMode === "ranch" || subcat === 123) && anim.frames.length > 1) {
+      } else if ((animMode === "ranch" || subcat === SUBCAT_BUILDING_RANCH) && anim.frames.length > 1) {
         const idx = Math.min(anim.frames.length - 1, Math.max(0, vis.data.garrisonCount ?? 0));
+        frameKey = anim.frames[idx]!;
+      } else if ((animMode === "loop" || bState === "loop") && anim.frames.length > 1) {
+        // Canonical nested-animated buildings (Dragon Nest 1233_criadero, Monster Nest 1255_monsternest, etc.)
+        vis.animElapsed += dtSec;
+        const fps = Math.max(4, Math.min(30, atlas.meta.fps || 14));
+        const idx = Math.floor(vis.animElapsed * fps) % anim.frames.length;
         frameKey = anim.frames[idx]!;
       } else if (anim.frames.length > 1 && hp < maxHp && maxHp > 0) {
         const dmgRatio = Math.max(0, Math.min(0.99, 1 - hp / maxHp));
