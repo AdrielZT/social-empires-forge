@@ -1,4 +1,5 @@
 import {
+  isPlayableExpansion,
   tileToExpansionId,
   type CommandPayload,
   type CostType,
@@ -509,6 +510,7 @@ export function applyCommand(
       const expId = toInt(args[0]);
       const withCash = Boolean(Number(args[1] ?? 0));
       if (expId < 1 || expId > 25) return { ok: false, error: `Invalid expansion ${expId}`, events };
+      if (!isPlayableExpansion(expId)) return { ok: false, error: `Expansion ${expId} is not purchasable`, events };
       if (map.expansions.includes(expId)) return { ok: true, events };
 
       const ownedCount = Math.max(0, map.expansions.length - 1);
