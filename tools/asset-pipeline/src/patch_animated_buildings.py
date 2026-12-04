@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from extract_sprites import parse_sprite_timeline, shelf_pack
+from extract_sprites import max_timeline_len, parse_sprite_timeline, process_one_swf, shelf_pack
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -65,20 +65,24 @@ def locate_ffdec_jar() -> Path | None:
     return None
 
 
-def inspect_swf_nested_sprite(swf_path: Path) -> tuple[float, int | None, int]:
+def inspect_swf_nested_sprite(swf_path: Path) -> tuple[float, int | None, int, bool]:
     """
-    Returns (fps, composite_building_define_sprite_cid, frame_count) for a building SWF.
-    Walks down from the exported root SymbolClass DefineSprite through single-child
-    orientation wrappers (root -> orient -> composite building) so we always export the
-    FULL animated building rather than an isolated deep particle/smoke sub-sprite.
+    Returns (fps, pure_single_sprite_cid, frame_count, is_pure_single_sprite) for a building SWF.
+    Walks down from the exported root SymbolClass DefineSprite ONLY while each container has
+    a single child DefineSprite (pure orientation wrapper). If a container combines static shapes
+    with animated sub-sprites (composite building like 1394_temple or academies), returns
+    (fps, None, max_nested_frames, False) so we preserve the full composite building via
+    extract_sprites rather than exporting an isolated flame/villager child sprite via FFDec.
     """
     raw = swf_path.read_bytes()
+    if len(raw) < 12:
+        return 24.0, None, 1, False
     if raw[:3] == b"CWS":
         data = b"FWS" + raw[3:8] + zlib.decompress(raw[8:])
     elif raw[:3] == b"FWS":
         data = raw
     else:
-        return 24.0, None, 1
+        return 24.0, None, 1, False
 
     nbits = data[8] >> 3
     rect_bytes = (5 + nbits * 4 + 7) // 8
@@ -127,29 +131,32 @@ def inspect_swf_nested_sprite(swf_path: Path) -> tuple[float, int | None, int]:
     if root_cid is None:
         root_cid = next((cid for cid, nm in symbols if cid in sprites and cid != 0), None)
     if root_cid is None:
-        return fps, None, 1
+        return fps, None, 1, False
 
     cur = root_cid
     for _ in range(4):
         fc, sf = sprites[cur]
         if cur != root_cid and fc > 2:
-            return fps, cur, fc
+            return fps, cur, fc, True
         if not sf or not sf[0]:
             break
-        children = [ch for _, ch, _ in sf[0] if ch in sprites]
-        if len(children) == 1:
-            cur = children[0]
+        if len(sf[0]) == 1 and sf[0][0][1] in sprites:
+            cur = sf[0][0][1]
         else:
-            best = max(((c, sprites[c][0]) for c in children), key=lambda x: x[1], default=(None, 0))
-            if best[0] is not None and best[1] > 2:
-                return fps, best[0], best[1]
+            max_nested = max_timeline_len(cur, sprites)
+            if max_nested > 2:
+                return fps, None, max_nested, False
             break
 
     fc, _ = sprites[cur]
     if cur != root_cid and fc > 2:
-        return fps, cur, fc
+        return fps, cur, fc, True
 
-    return fps, None, 1
+    max_nested = max_timeline_len(cur, sprites)
+    if max_nested > 2:
+        return fps, None, max_nested, False
+
+    return fps, None, 1, False
 
 
 def numeric_stem(p: Path) -> int:
@@ -160,8 +167,8 @@ def numeric_stem(p: Path) -> int:
 
 
 def export_and_pack_building(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dict[str, Any] | None:
-    fps, best_cid, frame_count = inspect_swf_nested_sprite(swf_path)
-    if best_cid is None or frame_count <= 2:
+    fps, best_cid, frame_count, is_pure = inspect_swf_nested_sprite(swf_path)
+    if not is_pure or best_cid is None or frame_count <= 2:
         return None
 
     with tempfile.TemporaryDirectory(prefix=f"sef_anim_{sprite_id}_") as tmp:
@@ -253,6 +260,7 @@ def export_and_pack_building(sprite_id: str, swf_path: Path, ffdec_jar: Path) ->
             "atlasWidth": atlas.width,
             "atlasHeight": atlas.height,
             "rootFrames": 1,
+            "packScale": round(scale, 4),
             "animMode": "loop",
             "frames": frames_meta,
             "animations": {
@@ -279,7 +287,7 @@ def tag_farm_and_tree_atlases() -> tuple[int, int]:
         mode: str | None = None
         if stem.startswith("granja") or stem == "vinedo":
             mode = "farm"
-        elif stem.startswith("arbol"):
+        elif stem.startswith("arbol") and stem != "arbolvidaelfo":
             mode = "tree"
         elif stem.startswith("rancho"):
             mode = "ranch"
@@ -326,13 +334,29 @@ def discover_all_building_sprites() -> list[tuple[str, int]]:
     if not ITEMS_JSON_PATH.exists():
         return []
     items = json.loads(ITEMS_JSON_PATH.read_text(encoding="utf-8"))
+
+    blocked_imgs: set[str] = set()
+    for item in items:
+        if item.get("type") != "b":
+            continue
+        img = item.get("imgName")
+        if not img:
+            continue
+        subcat = int(item.get("subcatFunctional", 0) or 0)
+        if (
+            subcat in NON_LOOP_BUILDING_SUBCATS
+            or img in {"arbol1", "arbol2", "arbol3", "vinedo"}
+            or img.startswith(("granja", "rancho"))
+        ):
+            blocked_imgs.add(img)
+
     by_img: dict[str, int] = {}
     for item in items:
         if item.get("type") != "b":
             continue
         img = item.get("imgName")
         subcat = int(item.get("subcatFunctional", 0) or 0)
-        if not img or subcat in NON_LOOP_BUILDING_SUBCATS:
+        if not img or img in blocked_imgs:
             continue
         if "_chained_" in img:
             continue
@@ -359,25 +383,58 @@ def main() -> None:
     all_buildings = discover_all_building_sprites()
     to_export: list[tuple[str, Path]] = []
     tagged_existing = 0
+    healed_composite = 0
+    patched_ids: list[str] = []
 
     for sid, _subcat in all_buildings:
         swf = bs_dir / f"{sid}.swf"
         if not swf.exists():
             continue
-        fps, best_cid, fcnt = inspect_swf_nested_sprite(swf)
-        if best_cid is None or fcnt <= 2:
+        fps, best_cid, fcnt, is_pure = inspect_swf_nested_sprite(swf)
+        if fcnt <= 2:
             continue
 
         atlas_json = SPRITES_OUT / f"{sid}.atlas.json"
+
+        if not is_pure or best_cid is None:
+            needs_heal = force or not atlas_json.exists()
+            cur: dict[str, Any] = {}
+            if not needs_heal:
+                try:
+                    cur = json.loads(atlas_json.read_text(encoding="utf-8"))
+                    cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
+                    has_old_ffdec_a = any(k.startswith("a") and k[1:].isdigit() for k in cur_frames)
+                    if cur.get("packScale") is None or len(cur_frames) <= 1 or has_old_ffdec_a:
+                        needs_heal = True
+                except Exception:
+                    needs_heal = True
+            if needs_heal:
+                res = process_one_swf((str(swf), str(SPRITES_OUT), True))
+                if res.get("status") == "ok":
+                    healed_composite += 1
+                    patched_ids.append(sid)
+            if atlas_json.exists():
+                try:
+                    cur = json.loads(atlas_json.read_text(encoding="utf-8"))
+                    cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
+                    if len(cur_frames) > 1 and cur.get("animMode") != "loop":
+                        cur["animMode"] = "loop"
+                        if not cur.get("fps"):
+                            cur["fps"] = round(min(20.0, max(8.0, fps)), 1)
+                        atlas_json.write_text(json.dumps(cur, separators=(",", ":")), encoding="utf-8")
+                        tagged_existing += 1
+                except Exception:
+                    pass
+            continue
+
         needs_export = force or not atlas_json.exists()
         if not needs_export:
             try:
                 cur = json.loads(atlas_json.read_text(encoding="utf-8"))
                 cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
-                # Detect broken previous single-child smoke export (e.g. 1529_soulMixer had 122x142 instead of full building)
                 first_meta = cur.get("frames", {}).get(cur_frames[0], {}) if cur_frames else {}
                 too_small = first_meta.get("w", 999) < 150 and sid == "1529_soulMixer"
-                if len(cur_frames) <= 1 or too_small:
+                if len(cur_frames) <= 1 or too_small or cur.get("packScale") is None:
                     needs_export = True
                 elif cur.get("animMode") != "loop":
                     cur["animMode"] = "loop"
@@ -392,11 +449,10 @@ def main() -> None:
             to_export.append((sid, swf))
 
     print(
-        f"[patch-animated-buildings] Tagged {tagged_existing} existing multi-frame buildings with animMode=loop; "
-        f"exporting {len(to_export)} nested-animated buildings via FFDec..."
+        f"[patch-animated-buildings] Healed {healed_composite} composite buildings, tagged {tagged_existing} with animMode=loop; "
+        f"exporting {len(to_export)} pure nested-animated buildings via FFDec..."
     )
 
-    patched_ids: list[str] = []
     if to_export:
         with ThreadPoolExecutor(max_workers=4) as pool:
             futs = {pool.submit(export_and_pack_building, sid, swf, ffdec_jar): sid for sid, swf in to_export}
@@ -410,12 +466,21 @@ def main() -> None:
                             f"  patched {sid}: {res['frames']} frames @ {res['fps']}fps "
                             f"({res['bytes'] // 1024} KB, scale={res['scale']})"
                         )
+                    else:
+                        atlas_json = SPRITES_OUT / f"{sid}.atlas.json"
+                        if atlas_json.exists():
+                            cur = json.loads(atlas_json.read_text(encoding="utf-8"))
+                            cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
+                            if len(cur_frames) > 1 and cur.get("animMode") != "loop":
+                                cur["animMode"] = "loop"
+                                atlas_json.write_text(json.dumps(cur, separators=(",", ":")), encoding="utf-8")
+                                tagged_existing += 1
                 except Exception as exc:
                     print(f"  WARN {sid}: {exc}")
 
     update_manifest_hashes(patched_ids)
     print(
-        f"[patch-animated-buildings] Done: {tagged_existing} tagged + {len(patched_ids)} FFDec-patched."
+        f"[patch-animated-buildings] Done: {healed_composite} composite-healed + {tagged_existing} tagged + {len(patched_ids) - healed_composite} FFDec-patched."
     )
 
 

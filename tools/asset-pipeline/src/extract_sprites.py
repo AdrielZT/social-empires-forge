@@ -15,6 +15,7 @@ for Social Empires 1.4.07 (AcidCaos/socialemperors@nerroth-rewrite).
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import io
 import json
 import lzma
@@ -31,7 +32,7 @@ from typing import Any
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-UPSTREAM_DIR = REPO_ROOT / ".cache" / "upstream-socialemperors"
+UPSTREAM_DIR = Path(os.environ["SE_UPSTREAM_DIR"]) if os.environ.get("SE_UPSTREAM_DIR") else (REPO_ROOT / ".cache" / "upstream-socialemperors")
 OUT_DIR = REPO_ROOT / "assets" / "generated"
 SPRITES_OUT = OUT_DIR / "sprites"
 UI_OUT = OUT_DIR / "ui"
@@ -341,7 +342,11 @@ def shelf_pack(
     if max_single > max_dim:
         scale = min(scale, (max_dim - padding * 2) / max_single)
 
-    for _attempt in range(4):
+    atlas_w = 4
+    atlas_h = 4
+    placements: dict[str, tuple[int, int, int, int]] = {}
+
+    for _attempt in range(8):
         scaled_items = (
             items
             if scale >= 0.995
@@ -356,7 +361,7 @@ def shelf_pack(
         target_w = max(max_w, min(max_dim, int(math.ceil(math.sqrt(total_area * 1.18)))))
         target_w = min(max_dim, ((target_w + 3) // 4) * 4)
 
-        placements: dict[str, tuple[int, int, int, int]] = {}
+        placements = {}
         cur_x = padding
         cur_y = padding
         row_h = 0
@@ -383,11 +388,181 @@ def shelf_pack(
                 atlas.paste(im, (x, y))
             return atlas, placements, scale
 
-        shrink = min(0.8, math.sqrt((max_dim * max_dim * 0.72) / max(1, atlas_w * atlas_h)))
+        shrink = min(0.82, math.sqrt((max_dim * max_dim * 0.72) / max(1, atlas_w * atlas_h)))
         scale *= max(0.3, shrink)
 
-    atlas = Image.new("RGBA", (min(max_dim, atlas_w), min(max_dim, atlas_h)), (0, 0, 0, 0))
-    return atlas, placements, scale
+    final_scale = scale * min(0.9, (max_dim - padding * 2) / max(atlas_w, atlas_h, 1))
+    scaled_items = [
+        (k, im.resize((max(1, int(round(im.width * final_scale))), max(1, int(round(im.height * final_scale)))), Image.Resampling.BILINEAR))
+        for k, im in items
+    ]
+    ordered = sorted(scaled_items, key=lambda kv: (-kv[1].height, -kv[1].width))
+    placements = {}
+    cur_x = padding
+    cur_y = padding
+    row_h = 0
+    used_w = 0
+    for key, im in ordered:
+        if cur_x + im.width + padding > max_dim and cur_x > padding:
+            cur_x = padding
+            cur_y += row_h + padding
+            row_h = 0
+        placements[key] = (cur_x, cur_y, im.width, im.height)
+        used_w = max(used_w, cur_x + im.width + padding)
+        row_h = max(row_h, im.height)
+        cur_x += im.width + padding
+    used_h = cur_y + row_h + padding
+    atlas_w = max(4, min(max_dim, ((used_w + 3) // 4) * 4))
+    atlas_h = max(4, min(max_dim, ((used_h + 3) // 4) * 4))
+    atlas = Image.new("RGBA", (atlas_w, atlas_h), (0, 0, 0, 0))
+    for key, im in ordered:
+        x, y, w, h = placements[key]
+        if x < atlas_w and y < atlas_h:
+            cw = min(w, atlas_w - x)
+            ch = min(h, atlas_h - y)
+            if cw > 0 and ch > 0:
+                patch = im.crop((0, 0, cw, ch)) if (cw < w or ch < h) else im
+                atlas.paste(patch, (x, y))
+                placements[key] = (x, y, cw, ch)
+    return atlas, placements, final_scale
+
+
+def max_timeline_len(
+    char_id: int,
+    sprites: dict[int, tuple[int, list[list[tuple[int, int, tuple[float, float, float, float, float, float]]]]]],
+    depth_guard: int = 0,
+) -> int:
+    if depth_guard > 8 or char_id not in sprites:
+        return 1
+    _, sframes = sprites[char_id]
+    best = max(1, len(sframes))
+    if not sframes:
+        return best
+    sample_indices = {0, len(sframes) // 2, len(sframes) - 1}
+    checked: set[int] = set()
+    for idx in sample_indices:
+        for _, ch, _ in sframes[idx]:
+            if ch in sprites and ch not in checked:
+                checked.add(ch)
+                best = max(best, max_timeline_len(ch, sprites, depth_guard + 1))
+    return best
+
+
+def rasterize_leaf(
+    src_im: Image.Image,
+    total_mat: tuple[float, float, float, float, float, float],
+    wx0: float,
+    wy0: float,
+    wx1: float,
+    wy1: float,
+) -> tuple[Image.Image, int, int]:
+    ta, td, tb, tc, ttx, tty = total_mat
+    ox = math.floor(wx0)
+    oy = math.floor(wy0)
+    rw = max(1, math.ceil(wx1) - ox)
+    rh = max(1, math.ceil(wy1) - oy)
+    if abs(tb) < 1e-4 and abs(tc) < 1e-4 and td > 0:
+        exp_x0 = ttx if ta >= 0 else ttx + src_im.width * ta
+        exp_y0 = tty
+        if (
+            abs(ox - exp_x0) <= 3.0
+            and abs(oy - exp_y0) <= 3.0
+            and abs(rw - src_im.width * abs(ta)) <= 3.0
+            and abs(rh - src_im.height * td) <= 3.0
+        ):
+            im = src_im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if ta < 0 else src_im
+            if abs(rw - im.width) > 2 or abs(rh - im.height) > 2:
+                im = im.resize((rw, rh), Image.Resampling.BILINEAR)
+            return im, ox, oy
+    det = ta * td - tb * tc
+    if abs(det) < 1e-6:
+        return Image.new("RGBA", (1, 1), (0, 0, 0, 0)), ox, oy
+    inv_a = td / det
+    inv_c = -tc / det
+    inv_b = -tb / det
+    inv_d = ta / det
+    c_off = inv_a * (ox - ttx) + inv_c * (oy - tty)
+    f_off = inv_b * (ox - ttx) + inv_d * (oy - tty)
+    warped = src_im.transform(
+        (rw, rh),
+        Image.Transform.AFFINE,
+        (inv_a, inv_c, c_off, inv_b, inv_d, f_off),
+        resample=Image.Resampling.BILINEAR,
+    )
+    return warped, ox, oy
+
+
+def strip_white_bg_flood(im: Image.Image) -> Image.Image:
+    w, h = im.size
+    if w < 4 or h < 4:
+        return im
+    corners = [im.getpixel((0, 0)), im.getpixel((w - 1, 0)), im.getpixel((0, h - 1)), im.getpixel((w - 1, h - 1))]
+    if not all(c[3] == 255 and c[0] >= 245 and c[1] >= 245 and c[2] >= 245 for c in corners):
+        return im
+    px = im.load()
+    visited = bytearray(w * h)
+    stack = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+    while stack:
+        x, y = stack.pop()
+        idx = y * w + x
+        if visited[idx]:
+            continue
+        visited[idx] = 1
+        r, g, b, a = px[x, y]
+        if a > 0 and r >= 240 and g >= 240 and b >= 240:
+            px[x, y] = (0, 0, 0, 0)
+            if x > 0:
+                stack.append((x - 1, y))
+            if x + 1 < w:
+                stack.append((x + 1, y))
+            if y > 0:
+                stack.append((x, y - 1))
+            if y + 1 < h:
+                stack.append((x, y + 1))
+    return im
+
+
+def try_thumb_fallback(sprite_id: str, out_dir: Path) -> dict[str, Any] | None:
+    thumbs_dir = UPSTREAM_DIR / "assets" / "buildingthumbs"
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cand = thumbs_dir / f"{sprite_id}{ext}"
+        if cand.exists() and cand.stat().st_size > 0:
+            im = Image.open(cand).convert("RGBA")
+            im = strip_white_bg_flood(im)
+            trimmed, _, _ = trim_rgba(im)
+            atlas_img, rects, pack_scale = shelf_pack([("thumb_1", trimmed)], padding=2, max_dim=2048)
+            webp_name = f"{sprite_id}.webp"
+            json_name = f"{sprite_id}.atlas.json"
+            atlas_img.save(out_dir / webp_name, "WEBP", quality=85, method=0)
+            x, y, w, h = rects["thumb_1"]
+            meta = {
+                "id": sprite_id,
+                "fps": 24.0,
+                "atlasImage": f"sprites/{webp_name}",
+                "atlasWidth": atlas_img.width,
+                "atlasHeight": atlas_img.height,
+                "rootFrames": 1,
+                "packScale": round(pack_scale, 4),
+                "frames": {
+                    "thumb_1": {
+                        "x": x,
+                        "y": y,
+                        "w": w,
+                        "h": h,
+                        "anchorX": round(w * 0.5, 2),
+                        "anchorY": round(h * 0.92, 2),
+                    }
+                },
+                "animations": {"f1": {"frames": ["thumb_1"], "loop": True}},
+            }
+            (out_dir / json_name).write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
+            return {
+                "id": sprite_id,
+                "status": "ok",
+                "sourceType": "bitmap",
+                "bytes": (out_dir / webp_name).stat().st_size,
+            }
+    return None
 
 
 def render_leaf_instances(
@@ -398,19 +573,16 @@ def render_leaf_instances(
     bitmaps: dict[int, Image.Image],
     subframe_idx: int = 0,
     depth_guard: int = 0,
-) -> list[tuple[int, bool, float, float, float, float, float, float]]:
+) -> list[tuple[int, tuple[float, float, float, float, float, float], float, float, float, float]]:
     """
     Returns list of drawable bitmap leaves:
-    (bitmap_id, flip_x, scale_x, scale_y, wx0, wy0, wx1, wy1)
+    (bitmap_id, total_mat, wx0, wy0, wx1, wy1)
     """
     if depth_guard > 8:
         return []
     if char_id in shapes:
         bounds, bmps = shapes[char_id]
         if not bmps:
-            return []
-        bid, fmat = bmps[-1]
-        if bid not in bitmaps:
             return []
         bx0, by0, bx1, by1 = bounds
         corners = [
@@ -423,14 +595,16 @@ def render_leaf_instances(
         wy0 = min(c[1] for c in corners)
         wx1 = max(c[0] for c in corners)
         wy1 = max(c[1] for c in corners)
-        fsx = fmat[0] / 20.0
-        fsy = fmat[1] / 20.0
-        psx = parent_mat[0]
-        psy = parent_mat[1]
-        flip_x = (fsx < 0) ^ (psx < 0)
-        sx = abs(fsx * psx)
-        sy = abs(fsy * psy)
-        return [(bid, flip_x, sx, sy, wx0, wy0, wx1, wy1)]
+        out: list[tuple[int, tuple[float, float, float, float, float, float], float, float, float, float]] = []
+        seen_fills: set[tuple[int, tuple[float, float, float, float, float, float]]] = set()
+        for bid, fmat in bmps:
+            if bid not in bitmaps or (bid, fmat) in seen_fills:
+                continue
+            seen_fills.add((bid, fmat))
+            fmat_px = (fmat[0] / 20.0, fmat[1] / 20.0, fmat[2] / 20.0, fmat[3] / 20.0, fmat[4], fmat[5])
+            total_mat = compose_matrix(parent_mat, fmat_px)
+            out.append((bid, total_mat, wx0, wy0, wx1, wy1))
+        return out
     if char_id in sprites:
         _, sframes = sprites[char_id]
         if not sframes:
@@ -463,6 +637,12 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
         }
 
     try:
+        if swf_path.stat().st_size < 12:
+            fb = try_thumb_fallback(sprite_id, out_dir)
+            if fb:
+                return fb
+            return {"id": sprite_id, "status": "error", "reason": "empty_swf", "swf": swf_str}
+
         with swf_path.open("rb") as f:
             sig = f.read(3)
             _ver = struct.unpack("<B", f.read(1))[0]
@@ -475,6 +655,9 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
         elif sig == b"FWS":
             body = raw
         else:
+            fb = try_thumb_fallback(sprite_id, out_dir)
+            if fb:
+                return fb
             return {"id": sprite_id, "status": "error", "reason": f"bad_sig:{sig!r}"}
 
         br = BitReader(body)
@@ -558,7 +741,7 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                 anim_len = 1
                 for _, ch, _ in display_list:
                     if ch in sprites:
-                        anim_len = max(anim_len, len(sprites[ch][1]))
+                        anim_len = max(anim_len, max_timeline_len(ch, sprites))
 
                 seq: list[str] = []
                 # Probe frame 0 to check if this root clip is multi-part rigged
@@ -567,7 +750,7 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                     probe_leaves.extend(render_leaf_instances(ch, cmat, shapes, sprites, bitmaps, 0))
                 is_multipart = len(probe_leaves) > 1
                 # Keep full frames for single-bitmap animations; uniformly stride-sample huge multi-part boss rigs
-                max_mp_keys = 6 if root_frame_count > 30 else 10
+                max_mp_keys = 6 if root_frame_count > 30 else 12
                 mp_stride = max(1, math.ceil(anim_len / max_mp_keys)) if is_multipart and anim_len > max_mp_keys else 1
                 last_comp_fkey: str | None = None
 
@@ -586,55 +769,71 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                         continue
 
                     if len(leaves) == 1:
-                        bid, flip_x, _sx, _sy, wx0, wy0, wx1, wy1 = leaves[0]
+                        bid, total_mat, wx0, wy0, wx1, wy1 = leaves[0]
                         src_im = bitmaps[bid]
-                        rw = max(1, int(round(wx1 - wx0))) if (wx1 - wx0) > 1 else src_im.width
-                        rh = max(1, int(round(wy1 - wy0))) if (wy1 - wy0) > 1 else src_im.height
-                        need_resize = abs(rw - src_im.width) > 2 or abs(rh - src_im.height) > 2
-                        pix_key = f"p{bid}_{'f' if flip_x else 'n'}_{rw if need_resize else src_im.width}x{rh if need_resize else src_im.height}"
+                        ta, td, tb, tc, ttx, tty = total_mat
+                        ox = math.floor(wx0)
+                        oy = math.floor(wy0)
+                        rw = max(1, math.ceil(wx1) - ox) if (wx1 - wx0) > 1 else src_im.width
+                        rh = max(1, math.ceil(wy1) - oy) if (wy1 - wy0) > 1 else src_im.height
+                        exp_x0 = ttx if ta >= 0 else ttx + src_im.width * ta
+                        use_simple_key = (
+                            abs(tb) < 1e-4
+                            and abs(tc) < 1e-4
+                            and td > 0
+                            and abs(ox - exp_x0) <= 3.0
+                            and abs(oy - tty) <= 3.0
+                            and abs(rw - src_im.width * abs(ta)) <= 3.0
+                            and abs(rh - src_im.height * td) <= 3.0
+                        )
+                        if use_simple_key:
+                            need_resize = abs(rw - src_im.width) > 2 or abs(rh - src_im.height) > 2
+                            pix_key = f"p{bid}_{'f' if ta < 0 else 'n'}_{rw if need_resize else src_im.width}x{rh if need_resize else src_im.height}"
+                        else:
+                            mat_sig = f"{round(ta,3)},{round(td,3)},{round(tb,3)},{round(tc,3)},{round(ttx - ox,1)},{round(tty - oy,1)}:{rw}x{rh}"
+                            pix_key = f"pa{bid}_{hashlib.md5(mat_sig.encode('utf-8')).hexdigest()[:8]}"
                         if pix_key not in pixel_pool:
-                            im = src_im
-                            if flip_x:
-                                im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                            if need_resize:
-                                im = im.resize((rw, rh), Image.Resampling.BILINEAR)
+                            im, _, _ = rasterize_leaf(src_im, total_mat, wx0, wy0, wx1, wy1)
                             if is_terrain:
                                 pixel_pool[pix_key] = (im, 0, 0)
                             else:
                                 pixel_pool[pix_key] = trim_rgba(im)
                         _, trim_dx, trim_dy = pixel_pool[pix_key]
-                        ax = round(-wx0 - trim_dx, 2)
-                        ay = round(-wy0 - trim_dy, 2)
+                        ax = round(-ox - trim_dx, 2)
+                        ay = round(-oy - trim_dy, 2)
                         fkey = f"{pix_key}@{ax},{ay}"
                         if fkey not in frame_refs:
                             frame_refs[fkey] = (pix_key, ax, ay)
                         seq.append(fkey)
                     else:
+                        min_x = math.floor(min(l[2] for l in leaves))
+                        min_y = math.floor(min(l[3] for l in leaves))
+                        max_x = math.ceil(max(l[4] for l in leaves))
+                        max_y = math.ceil(max(l[5] for l in leaves))
                         sig_parts = [
-                            f"{l[0]}:{int(l[1])}:{int(round(l[4]))},{int(round(l[5]))}"
+                            f"{l[0]}:{round(l[1][0],2)},{round(l[1][1],2)},{round(l[1][2],2)},{round(l[1][3],2)},{round(l[1][4] - min_x,1)},{round(l[1][5] - min_y,1)}:{math.floor(l[2] - min_x)},{math.floor(l[3] - min_y)}:{math.ceil(l[4]) - math.floor(l[2])}x{math.ceil(l[5]) - math.floor(l[3])}"
                             for l in leaves
                         ]
-                        pix_key = f"c_{abs(hash('|'.join(sig_parts))) % 100000000}"
-                        min_x = math.floor(min(l[4] for l in leaves))
-                        min_y = math.floor(min(l[5] for l in leaves))
+                        digest = hashlib.md5("|".join(sig_parts).encode("utf-8")).hexdigest()
+                        pix_key = f"c_{digest[:12]}"
                         if pix_key not in pixel_pool:
-                            max_x = math.ceil(max(l[6] for l in leaves))
-                            max_y = math.ceil(max(l[7] for l in leaves))
-                            cw = max(1, min(640, max_x - min_x))
-                            ch_h = max(1, min(640, max_y - min_y))
+                            cw = max(1, min(1800, max_x - min_x))
+                            ch_h = max(1, min(1800, max_y - min_y))
                             comp = Image.new("RGBA", (cw, ch_h), (0, 0, 0, 0))
-                            for bid, flip_x, _, _, wx0, wy0, wx1, wy1 in leaves:
-                                im = bitmaps[bid]
-                                if flip_x:
-                                    im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                                rw = max(1, int(round(wx1 - wx0)))
-                                rh = max(1, int(round(wy1 - wy0)))
-                                if abs(rw - im.width) > 2 or abs(rh - im.height) > 2:
-                                    im = im.resize((rw, rh), Image.Resampling.BILINEAR)
-                                ox = int(round(wx0 - min_x))
-                                oy = int(round(wy0 - min_y))
-                                if ox < cw and oy < ch_h and ox + im.width > 0 and oy + im.height > 0:
-                                    comp.alpha_composite(im, (max(0, ox), max(0, oy)), (max(0, -ox), max(0, -oy)))
+                            for bid, total_mat, wx0, wy0, wx1, wy1 in leaves:
+                                im, leaf_ox, leaf_oy = rasterize_leaf(bitmaps[bid], total_mat, wx0, wy0, wx1, wy1)
+                                ox = leaf_ox - min_x
+                                oy = leaf_oy - min_y
+                                src_x0 = max(0, -ox)
+                                src_y0 = max(0, -oy)
+                                src_x1 = min(im.width, cw - ox)
+                                src_y1 = min(im.height, ch_h - oy)
+                                if src_x1 > src_x0 and src_y1 > src_y0:
+                                    comp.alpha_composite(
+                                        im,
+                                        (max(0, ox), max(0, oy)),
+                                        (src_x0, src_y0, src_x1, src_y1),
+                                    )
                             pixel_pool[pix_key] = trim_rgba(comp)
                         _, trim_dx, trim_dy = pixel_pool[pix_key]
                         ax = round(-min_x - trim_dx, 2)
@@ -684,6 +883,7 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
             "atlasWidth": atlas_img.width,
             "atlasHeight": atlas_img.height,
             "rootFrames": root_frame_count,
+            "packScale": round(pack_scale, 4),
             "frames": frames_meta,
             "animations": animations,
         }
@@ -695,6 +895,9 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
             "bytes": (out_dir / webp_name).stat().st_size,
         }
     except Exception as exc:
+        fb = try_thumb_fallback(sprite_id, out_dir)
+        if fb:
+            return fb
         return {"id": sprite_id, "status": "error", "reason": f"{type(exc).__name__}:{exc}", "swf": swf_str}
 
 

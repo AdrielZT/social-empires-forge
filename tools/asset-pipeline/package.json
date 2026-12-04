@@ -11,6 +11,7 @@
     "patch-animated-buildings": "tsx src/patch-animated-buildings.ts",
     "extract-behaviors": "tsx src/extract-unit-behaviors.ts",
     "verify": "tsx src/verify-manifest.ts",
+    "audit-assets": "tsx src/audit-missing-assets.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"

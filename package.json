@@ -26,6 +26,7 @@
     "assets:patch-animated": "pnpm --filter @sef/asset-pipeline patch-animated-buildings",
     "assets:behaviors": "pnpm --filter @sef/asset-pipeline extract-behaviors",
     "assets:verify": "pnpm --filter @sef/asset-pipeline verify",
+    "assets:audit": "pnpm --filter @sef/asset-pipeline audit-assets",
     "assets:backup-drive": "pnpm --filter @sef/asset-pipeline exec tsx src/backup-to-drive.ts",
     "assets:pipeline": "pnpm assets:sync && pnpm assets:data && pnpm assets:audio && pnpm assets:sprites && pnpm assets:decompile && pnpm assets:patch-animated && pnpm assets:behaviors && pnpm assets:verify"
   },

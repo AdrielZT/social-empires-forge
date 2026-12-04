@@ -81,10 +81,6 @@ def main() -> None:
                 bbox = im.getbbox()
                 if bbox:
                     im = im.crop(bbox)
-                # Cap individual oversized vector renders to 260px max dim so dragons scale cleanly with bitmap sprites
-                if max(im.width, im.height) > 260:
-                    s = 260.0 / max(im.width, im.height)
-                    im = im.resize((max(1, int(im.width * s)), max(1, int(im.height * s))), Image.Resampling.LANCZOS)
                 key = f"v{i}"
                 imgs.append((key, im))
                 anchors[key] = (round(im.width * 0.5, 2), round(im.height * 0.88, 2))
@@ -115,6 +111,7 @@ def main() -> None:
             "atlasWidth": atlas.width,
             "atlasHeight": atlas.height,
             "rootFrames": len(imgs),
+            "packScale": round(scale, 4),
             "frames": frames_meta,
             "animations": animations,
         }
