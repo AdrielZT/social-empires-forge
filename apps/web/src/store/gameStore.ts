@@ -3,7 +3,7 @@ import type { CostType, GameItem, GoalDef, LevelDef, Locale, MagicSpellDef, Save
 import type { RendererMetrics } from "@sef/engine-render";
 import type { MusicTrackId } from "@sef/engine-audio";
 import type { StanceMode, UnitBehaviorProfile } from "@sef/engine-sim";
-import { gameApi } from "../api/gameApi.js";
+import { gameApi, type ExpansionPriceEntry } from "../api/gameApi.js";
 
 export type PlayMode = "village" | "quest" | "survival" | "pvp" | "visit";
 
@@ -151,6 +151,7 @@ interface GameStoreState {
   magics: MagicSpellDef[];
   goals: GoalDef[];
   levels: LevelDef[];
+  expansionPrices: ExpansionPriceEntry[];
   globals: Record<string, unknown>;
   behaviorsById: Map<number, UnitBehaviorProfile>;
   collections: Record<string, unknown>;
@@ -287,6 +288,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   magics: [],
   goals: [],
   levels: [],
+  expansionPrices: [],
   globals: {},
   behaviorsById: new Map(),
   collections: {},
@@ -438,6 +440,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         magics: bundle.magics,
         goals: bundle.goals,
         levels: bundle.levels,
+        expansionPrices: bundle.expansionPrices,
         globals: bundle.globals,
         behaviorsById,
         availableMaps: bundle.maps,
