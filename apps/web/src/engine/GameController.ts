@@ -675,7 +675,10 @@ export class GameController {
 
     // Reveal full battlefield expansions on quest/PvP islands (classic behavior)
     const allExps = Array.from({ length: 25 }, (_, i) => i + 1);
-    this.renderer.setOwnedExpansions(mode === "quest" ? allExps : enemyMap.expansions.length > 0 ? enemyMap.expansions : allExps);
+    this.renderer.setOwnedExpansions(
+      mode === "quest" ? allExps : enemyMap.expansions.length > 0 ? enemyMap.expansions : allExps,
+      false
+    );
     const skins: TerrainSkin[] = ["terreno", "terrenodesierto", "terrenohielo", "terrenomar2", "terrenomineral", "terrenonubes", "terrenoselva", "islandbigboss3"];
     const biome = skins[enemyMap.skin] ?? "terreno";
     store.setActiveBiome(biome);
@@ -748,7 +751,7 @@ export class GameController {
 
     this.spawnSurvivalWave(1);
 
-    this.renderer.setOwnedExpansions([13]);
+    this.renderer.setOwnedExpansions([13], false);
     void this.renderer.setBiome(arena.biome);
     this.renderer.camera.centerOnTile(50, 50);
     store.setBattleStatus({
@@ -873,7 +876,7 @@ export class GameController {
     }
 
     const exps = map0.expansions.length > 0 ? map0.expansions : [13];
-    this.renderer.setOwnedExpansions(exps);
+    this.renderer.setOwnedExpansions(exps, false);
     const biome = ALL_BIOME_SKINS[map0.skin] ?? "terreno";
     store.setActiveBiome(biome);
     void this.renderer.setBiome(biome);
