@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Texture } from "pixi.js";
 import {
   EXPANSION_SIZE_TILES,
   ISO_TILE_HEIGHT,
@@ -12,6 +13,7 @@ import {
   directionFrame,
   directionScaleX,
   getExpansionDiamond,
+  type LoadedSpriteAtlas,
   type RenderEntityData
 } from "./index.js";
 
@@ -220,5 +222,118 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
+  });
+
+  it("renders biome trees with fixed biome frames even when atlas animMode is loop, while keeping true loop buildings animated", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          animElapsed: number;
+          lastFrameKey: string;
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+    };
+
+    const makeAtlas = (id: string, animMode: "loop" | "tree"): LoadedSpriteAtlas => {
+      const frameKeys = ["k0", "k1", "k2", "k3", "k4", "k5"];
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      for (const fk of frameKeys) {
+        const rect = { x: 0, y: 0, w: 108, h: 120, anchorX: 0, anchorY: 0 };
+        frames[fk] = rect;
+        textures.set(fk, { texture: Texture.EMPTY, rect });
+      }
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 256,
+          atlasHeight: 256,
+          rootFrames: 1,
+          animMode,
+          frames,
+          animations: { f1: { frames: frameKeys, loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const baseEntity = (overrides: Partial<RenderEntityData>): RenderEntityData => ({
+      uid: 1,
+      itemId: 19,
+      imgName: "arbol1",
+      name: "Tree",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width: 1,
+      height: 1,
+      orientation: 0,
+      animState: 0,
+      hp: 100,
+      maxHp: 100,
+      flying: false,
+      subcatFunctional: 125,
+      biomeIndex: 2,
+      ...overrides
+    });
+
+    const treeEntity = baseEntity({ uid: 101, itemId: 19, imgName: "arbol1", subcatFunctional: 125, biomeIndex: 2 });
+    const sharedDecoTree = baseEntity({
+      uid: 102,
+      itemId: 1208,
+      imgName: "arbol1",
+      subcatFunctional: 811,
+      biomeIndex: 3
+    });
+    const animatedTreeDeco = baseEntity({
+      uid: 103,
+      itemId: 438,
+      imgName: "arbolvidaelfo",
+      name: "Elf Life Tree",
+      subcatFunctional: 411,
+      biomeIndex: 0
+    });
+
+    renderer.setEntities([treeEntity, sharedDecoTree, animatedTreeDeco]);
+
+    const treeVis = internal.visuals.get(101)!;
+    treeVis.atlas = makeAtlas("arbol1", "loop");
+    for (let i = 0; i < 6; i++) {
+      internal.updateSpriteAnimation(treeVis, 0.25);
+      expect(treeVis.lastFrameKey).toBe("k2:1:1.00");
+    }
+    treeVis.data = { ...treeVis.data, biomeIndex: 0 };
+    internal.updateSpriteAnimation(treeVis, 0.25);
+    expect(treeVis.lastFrameKey).toBe("k0:1:1.00");
+
+    const sharedVis = internal.visuals.get(102)!;
+    sharedVis.atlas = makeAtlas("arbol1", "loop");
+    for (let i = 0; i < 6; i++) {
+      internal.updateSpriteAnimation(sharedVis, 0.25);
+      expect(sharedVis.lastFrameKey).toBe("k3:1:1.00");
+    }
+
+    const animVis = internal.visuals.get(103)!;
+    animVis.atlas = makeAtlas("arbolvidaelfo", "loop");
+    animVis.animElapsed = 0;
+    internal.updateSpriteAnimation(animVis, 0);
+    expect(animVis.lastFrameKey).toBe("k0:1:1.00");
+    internal.updateSpriteAnimation(animVis, 0.1);
+    expect(animVis.lastFrameKey).toBe("k2:1:1.00");
+    internal.updateSpriteAnimation(animVis, 0.1);
+    expect(animVis.lastFrameKey).toBe("k4:1:1.00");
+
+    renderer.destroy();
   });
 });
