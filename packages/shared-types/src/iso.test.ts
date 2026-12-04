@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   expansionIdToBounds,
+  getPurchasableExpansionIds,
   INITIAL_EXPANSION_ID,
+  isPlayableExpansion,
+  isPurchasableExpansion,
+  PLAYABLE_EXPANSION_IDS,
   screenToTile,
   tileToExpansionId,
   tileToScreen
@@ -31,5 +35,24 @@ describe("isometric math", () => {
     expect(tileToExpansionId(0, 0)).toBe(1);
     expect(tileToExpansionId(99, 99)).toBe(25);
     expect(tileToExpansionId(-1, 50)).toBe(-1);
+  });
+
+  it("limits playable territory to the central 3x3 block and excludes the decorative outer ring", () => {
+    expect(PLAYABLE_EXPANSION_IDS).toEqual([7, 8, 9, 12, 13, 14, 17, 18, 19]);
+    for (const outer of [1, 2, 3, 4, 5, 6, 10, 11, 15, 16, 20, 21, 22, 23, 24, 25]) {
+      expect(isPlayableExpansion(outer)).toBe(false);
+    }
+    expect(isPlayableExpansion(0)).toBe(false);
+    expect(isPlayableExpansion(26)).toBe(false);
+    expect(isPlayableExpansion(7.5)).toBe(false);
+  });
+
+  it("offers every unowned central plot for sale, including diagonal corners", () => {
+    expect(getPurchasableExpansionIds([13])).toEqual([7, 8, 9, 12, 14, 17, 18, 19]);
+    expect(getPurchasableExpansionIds([13, 18, 14])).toEqual([7, 8, 9, 12, 17, 19]);
+    expect(getPurchasableExpansionIds([...PLAYABLE_EXPANSION_IDS])).toEqual([]);
+    expect(isPurchasableExpansion(19, [13])).toBe(true);
+    expect(isPurchasableExpansion(13, [13])).toBe(false);
+    expect(isPurchasableExpansion(1, [13])).toBe(false);
   });
 });

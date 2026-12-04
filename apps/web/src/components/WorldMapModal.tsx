@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isPlayableExpansion, PLAYABLE_EXPANSION_IDS } from "@sef/shared-types";
 import { SURVIVAL_BIOMES, type GameController } from "../engine/GameController.js";
 import { gameApi } from "../api/gameApi.js";
 import { useGameStore } from "../store/gameStore.js";
@@ -9,9 +10,11 @@ export function WorldMapModal(props: { controller: GameController | null }) {
   const locale = useGameStore((s) => s.locale);
   const availableMaps = useGameStore((s) => s.availableMaps);
   const expansions = useGameStore((s) => s.expansions);
+  const expansionPrices = useGameStore((s) => s.expansionPrices);
   const activeSave = useGameStore((s) => s.activeSave);
   const savedEmpires = useGameStore((s) => s.savedEmpires);
   const setActiveModal = useGameStore((s) => s.setActiveModal);
+  const setExpandModalExpId = useGameStore((s) => s.setExpandModalExpId);
   const refreshSavedEmpires = useGameStore((s) => s.refreshSavedEmpires);
 
   const [tab, setTab] = useState<"quests" | "survival" | "pvp" | "expansions" | "empires">("quests");
@@ -175,38 +178,59 @@ export function WorldMapModal(props: { controller: GameController | null }) {
             </div>
           )}
 
-          {tab === "expansions" && (
-            <div className="flex flex-col items-center">
-              <p className="mb-3 text-xs text-amber-100/80">
-                {locale === "es"
-                  ? "Matriz 5×5 del mundo (100×100 tiles). Haz clic en una expansión disponible para comprarla con Oro."
-                  : "5×5 world matrix (100×100 tiles). Click an unowned expansion to buy it with Gold."}
-              </p>
-              <div className="grid grid-cols-5 gap-2">
-                {Array.from({ length: 25 }, (_, i) => i + 1).map((expId) => {
-                  const owned = expansions.includes(expId);
-                  return (
-                    <button
-                      key={expId}
-                      type="button"
-                      disabled={owned}
-                      onClick={() => void props.controller?.expandTerritory(expId, false)}
-                      className={`flex flex-col items-center justify-center h-14 w-16 rounded-xl border text-xs font-black cursor-pointer ${
-                        owned
-                          ? "border-emerald-400 bg-emerald-700/50 text-emerald-100 cursor-default"
-                          : "border-amber-500/50 bg-stone-900 hover:bg-amber-600/40 text-amber-200"
-                      }`}
-                    >
-                      <span>#{expId}</span>
-                      <span className="mt-0.5 flex items-center justify-center text-[10px] font-normal">
-                        {owned ? (locale === "es" ? "Tuyo" : "Owned") : <ResourceIcon type="g" className="h-3.5 w-3.5" />}
-                      </span>
-                    </button>
-                  );
-                })}
+          {tab === "expansions" && (() => {
+            const ownedPlayableCount = PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
+            const tierIdx = Math.max(0, expansions.length - 1);
+            const priceEntry = expansionPrices[Math.min(tierIdx, Math.max(0, expansionPrices.length - 1))];
+            const nextGoldCost = Number(priceEntry?.coins ?? 5000);
+            return (
+              <div className="flex flex-col items-center">
+                <p className="mb-3 text-xs text-amber-100/80 text-center">
+                  {locale === "es"
+                    ? `Territorios centrales disponibles (${ownedPlayableCount}/${PLAYABLE_EXPANSION_IDS.length}). El borde exterior es decorativo. Próxima expansión: ${nextGoldCost.toLocaleString()} Oro.`
+                    : `Central playable territories (${ownedPlayableCount}/${PLAYABLE_EXPANSION_IDS.length}). Outer border is scenery. Next expansion: ${nextGoldCost.toLocaleString()} Gold.`}
+                </p>
+                <div className="grid grid-cols-5 gap-2">
+                  {Array.from({ length: 25 }, (_, i) => i + 1).map((expId) => {
+                    const playable = isPlayableExpansion(expId);
+                    const owned = expansions.includes(expId);
+                    const disabled = !playable || owned;
+                    return (
+                      <button
+                        key={expId}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          setActiveModal(null);
+                          setExpandModalExpId(expId);
+                        }}
+                        className={`flex flex-col items-center justify-center h-14 w-16 rounded-xl border text-xs font-black ${
+                          owned
+                            ? "border-emerald-400 bg-emerald-700/50 text-emerald-100 cursor-default"
+                            : playable
+                              ? "border-amber-500/60 bg-stone-900 hover:bg-amber-600/40 text-amber-200 cursor-pointer"
+                              : "border-stone-700/40 bg-stone-950/60 text-stone-500 opacity-50 cursor-not-allowed"
+                        }`}
+                      >
+                        <span>#{expId}</span>
+                        <span className="mt-0.5 flex items-center justify-center text-[10px] font-normal">
+                          {owned ? (
+                            locale === "es" ? "Tuyo" : "Owned"
+                          ) : playable ? (
+                            <ResourceIcon type="g" className="h-3.5 w-3.5" />
+                          ) : locale === "es" ? (
+                            "Borde"
+                          ) : (
+                            "Border"
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {tab === "empires" && (
             <div className="space-y-4">

@@ -2,6 +2,7 @@ import { Application, Container, Graphics, Sprite, Text, Texture } from "pixi.js
 import {
   EXPANSION_GRID_DIM,
   EXPANSION_SIZE_TILES,
+  getPurchasableExpansionIds,
   ISO_TILE_HEIGHT,
   ISO_TILE_WIDTH,
   screenToTile,
@@ -220,6 +221,42 @@ export function computeAnimationFrameIndex(
   return rawIdx % frameCount;
 }
 
+export interface ExpansionDiamond {
+  north: { x: number; y: number };
+  east: { x: number; y: number };
+  south: { x: number; y: number };
+  west: { x: number; y: number };
+  center: { x: number; y: number };
+}
+
+/**
+ * Exact isometric diamond vertices and center for a 20x20 terrain expansion quadrant,
+ * aligned 1:1 with `buildTerrainSlots()` and `redrawGrid()` (shifted `-ISO_TILE_HEIGHT * 0.5`).
+ */
+export function getExpansionDiamond(col: number, row: number): ExpansionDiamond {
+  const x0 = col * EXPANSION_SIZE_TILES;
+  const y0 = row * EXPANSION_SIZE_TILES;
+  const x1 = x0 + EXPANSION_SIZE_TILES;
+  const y1 = y0 + EXPANSION_SIZE_TILES;
+  const halfH = ISO_TILE_HEIGHT * 0.5;
+  const pN = tileToScreen(x0, y0);
+  const pE = tileToScreen(x1, y0);
+  const pS = tileToScreen(x1, y1);
+  const pW = tileToScreen(x0, y1);
+  const pC = tileToScreen(x0 + EXPANSION_SIZE_TILES * 0.5, y0 + EXPANSION_SIZE_TILES * 0.5);
+  return {
+    north: { x: pN.x, y: pN.y - halfH },
+    east: { x: pE.x, y: pE.y - halfH },
+    south: { x: pS.x, y: pS.y - halfH },
+    west: { x: pW.x, y: pW.y - halfH },
+    center: { x: pC.x, y: pC.y - halfH }
+  };
+}
+
+const EXPANSION_SIGN_HIT_HALF_W = 52;
+const EXPANSION_SIGN_HIT_TOP = -32;
+const EXPANSION_SIGN_HIT_BOTTOM = 44;
+
 export class IsoRenderer {
   private app: Application | null = null;
   private readonly hostEl: HTMLElement;
@@ -241,12 +278,15 @@ export class IsoRenderer {
 
   private readonly visuals = new Map<number, EntityVisual>();
   private readonly terrainSprites: { expId: number; col: number; row: number; sprite: Sprite }[] = [];
+  private readonly expansionSignTargets: { expId: number; wx: number; wy: number; sign: Container }[] = [];
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly spellEffects: SpellRingEffect[] = [];
 
   private projectiles: readonly RenderProjectileData[] = [];
   private hadProjectiles = false;
   private ownedExpansions = new Set<number>([13]);
+  private showPurchaseMarkers = true;
+  private hoveredExpansionId: number | null = null;
   private currentBiome: TerrainSkin = "terreno";
   private showGrid = false;
   private boxSelectDefault = false;
@@ -321,6 +361,8 @@ export class IsoRenderer {
 
     this.entityLayer.sortableChildren = true;
     this.flyingLayer.sortableChildren = true;
+    this.expansionMarkersLayer.eventMode = "none";
+    this.expansionMarkersLayer.interactiveChildren = false;
     this.ghostSprite.visible = false;
     this.ghostSprite.alpha = 0.72;
     this.ghostSprite.anchor.set(0.5, 1.0);
@@ -509,14 +551,12 @@ export class IsoRenderer {
     for (let row = 0; row < EXPANSION_GRID_DIM; row++) {
       for (let col = 0; col < EXPANSION_GRID_DIM; col++) {
         const expId = row * EXPANSION_GRID_DIM + col + 1;
-        const southTx = col * EXPANSION_SIZE_TILES + (EXPANSION_SIZE_TILES - 1);
-        const southTy = row * EXPANSION_SIZE_TILES + (EXPANSION_SIZE_TILES - 1);
-        const pos = tileToScreen(southTx, southTy);
+        const diamond = getExpansionDiamond(col, row);
 
         const sp = new Sprite(Texture.EMPTY);
         sp.anchor.set(0.5, 1.0);
-        sp.x = pos.x;
-        sp.y = pos.y + ISO_TILE_HEIGHT * 0.5;
+        sp.x = diamond.south.x;
+        sp.y = diamond.south.y;
         this.terrainLayer.addChild(sp);
         this.terrainSprites.push({ expId, col, row, sprite: sp });
       }
@@ -542,8 +582,9 @@ export class IsoRenderer {
     this.refreshTerrainVisuals();
   }
 
-  setOwnedExpansions(expansions: readonly number[]): void {
+  setOwnedExpansions(expansions: readonly number[], showPurchaseMarkers = true): void {
     this.ownedExpansions = new Set(expansions);
+    this.showPurchaseMarkers = showPurchaseMarkers;
     this.refreshTerrainVisuals();
     this.redrawGrid();
   }
@@ -560,53 +601,37 @@ export class IsoRenderer {
       slot.sprite.alpha = owned ? 1.0 : 0.72;
     }
 
-    // Rebuild canonical `btnBuyExpandTileMC` ("En venta / Clic para comprar") signs on adjacent locked quadrants
+    // Rebuild canonical `btnBuyExpandTileMC` ("En venta / Clic para comprar") signs on purchasable central quadrants
     for (const child of this.expansionMarkersLayer.removeChildren()) {
       child.destroy({ children: true });
     }
-    const ownedCoords = new Set<string>();
-    for (const slot of this.terrainSprites) {
-      if (this.ownedExpansions.has(slot.expId)) {
-        ownedCoords.add(`${slot.col},${slot.row}`);
-      }
-    }
-    const dirs = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1]
-    ] as const;
+    this.expansionSignTargets.length = 0;
+    this.hoveredExpansionId = null;
+
+    if (!this.showPurchaseMarkers) return;
+
+    const purchasable = new Set(getPurchasableExpansionIds(Array.from(this.ownedExpansions)));
 
     for (const slot of this.terrainSprites) {
-      if (this.ownedExpansions.has(slot.expId)) continue;
-      const isAdjacent = dirs.some(([dc, dr]) => ownedCoords.has(`${slot.col + dc},${slot.row + dr}`));
-      if (!isAdjacent) continue;
+      if (!purchasable.has(slot.expId)) continue;
 
-      const centerTx = slot.col * EXPANSION_SIZE_TILES + EXPANSION_SIZE_TILES * 0.5;
-      const centerTy = slot.row * EXPANSION_SIZE_TILES + EXPANSION_SIZE_TILES * 0.5;
-      const pos = tileToScreen(centerTx, centerTy);
+      const diamond = getExpansionDiamond(slot.col, slot.row);
 
-      const sign = new Container();
-      sign.x = pos.x;
-      sign.y = pos.y;
-      sign.eventMode = "static";
-      sign.cursor = "pointer";
-
-      // Subtle dashed golden boundary diamond for the buyable 20x20 expansion
-      const c0 = tileToScreen(slot.col * EXPANSION_SIZE_TILES, slot.row * EXPANSION_SIZE_TILES);
-      const c1 = tileToScreen((slot.col + 1) * EXPANSION_SIZE_TILES, slot.row * EXPANSION_SIZE_TILES);
-      const c2 = tileToScreen((slot.col + 1) * EXPANSION_SIZE_TILES, (slot.row + 1) * EXPANSION_SIZE_TILES);
-      const c3 = tileToScreen(slot.col * EXPANSION_SIZE_TILES, (slot.row + 1) * EXPANSION_SIZE_TILES);
+      // Aligned golden boundary diamond (separate from the signpost so hover never scales or overflows the plot)
       const border = new Graphics();
       border
-        .moveTo(c0.x - pos.x, c0.y - pos.y)
-        .lineTo(c1.x - pos.x, c1.y - pos.y)
-        .lineTo(c2.x - pos.x, c2.y - pos.y)
-        .lineTo(c3.x - pos.x, c3.y - pos.y)
+        .moveTo(diamond.north.x, diamond.north.y)
+        .lineTo(diamond.east.x, diamond.east.y)
+        .lineTo(diamond.south.x, diamond.south.y)
+        .lineTo(diamond.west.x, diamond.west.y)
         .closePath()
         .fill({ color: 0xfacc15, alpha: 0.05 })
         .stroke({ width: 2.5, color: 0xfde047, alpha: 0.45 });
-      sign.addChild(border);
+      this.expansionMarkersLayer.addChild(border);
+
+      const sign = new Container();
+      sign.x = diamond.center.x;
+      sign.y = diamond.center.y;
 
       // Authentic `btnBuyExpandTileMC`: warm wooden signpost + tilted plank "EN VENTA" + white pill "Clic para comprar"
       const bg = new Graphics();
@@ -655,20 +680,28 @@ export class IsoRenderer {
       sub.y = 31.5;
       sign.addChild(sub);
 
-      const expId = slot.expId;
-      sign.on("pointerover", () => {
-        sign.scale.set(1.06);
-      });
-      sign.on("pointerout", () => {
-        sign.scale.set(1.0);
-      });
-      sign.on("pointertap", (ev) => {
-        ev.stopPropagation();
-        this.callbacks.onExpansionClick?.(expId);
-      });
-
       this.expansionMarkersLayer.addChild(sign);
+      this.expansionSignTargets.push({
+        expId: slot.expId,
+        wx: diamond.center.x,
+        wy: diamond.center.y,
+        sign
+      });
     }
+  }
+
+  private pickExpansionSignAtWorld(wx: number, wy: number): number | null {
+    for (const target of this.expansionSignTargets) {
+      if (
+        wx >= target.wx - EXPANSION_SIGN_HIT_HALF_W &&
+        wx <= target.wx + EXPANSION_SIGN_HIT_HALF_W &&
+        wy >= target.wy + EXPANSION_SIGN_HIT_TOP &&
+        wy <= target.wy + EXPANSION_SIGN_HIT_BOTTOM
+      ) {
+        return target.expId;
+      }
+    }
+    return null;
   }
 
   private redrawGrid(): void {
@@ -677,21 +710,13 @@ export class IsoRenderer {
       const idx = expId - 1;
       const row = Math.floor(idx / EXPANSION_GRID_DIM);
       const col = idx % EXPANSION_GRID_DIM;
-      const x0 = col * EXPANSION_SIZE_TILES;
-      const y0 = row * EXPANSION_SIZE_TILES;
-      const x1 = x0 + EXPANSION_SIZE_TILES;
-      const y1 = y0 + EXPANSION_SIZE_TILES;
-
-      const pN = tileToScreen(x0, y0);
-      const pE = tileToScreen(x1, y0);
-      const pS = tileToScreen(x1, y1);
-      const pW = tileToScreen(x0, y1);
+      const diamond = getExpansionDiamond(col, row);
 
       this.gridLayer
-        .moveTo(pN.x, pN.y - ISO_TILE_HEIGHT * 0.5)
-        .lineTo(pE.x, pE.y - ISO_TILE_HEIGHT * 0.5)
-        .lineTo(pS.x, pS.y - ISO_TILE_HEIGHT * 0.5)
-        .lineTo(pW.x, pW.y - ISO_TILE_HEIGHT * 0.5)
+        .moveTo(diamond.north.x, diamond.north.y)
+        .lineTo(diamond.east.x, diamond.east.y)
+        .lineTo(diamond.south.x, diamond.south.y)
+        .lineTo(diamond.west.x, diamond.west.y)
         .closePath()
         .stroke({ width: 3, color: 0xf7d154, alpha: 0.45 });
     }
@@ -1436,6 +1461,17 @@ export class IsoRenderer {
             if (nv) this.updateStatusOverlays(nv);
           }
         }
+        const nextHoveredExp =
+          !hit && !this.placementPreview && !this.spellPreview
+            ? this.pickExpansionSignAtWorld(world.x, world.y)
+            : null;
+        if (nextHoveredExp !== this.hoveredExpansionId) {
+          for (const target of this.expansionSignTargets) {
+            if (target.expId === this.hoveredExpansionId) target.sign.scale.set(1.0);
+            if (target.expId === nextHoveredExp) target.sign.scale.set(1.06);
+          }
+          this.hoveredExpansionId = nextHoveredExp;
+        }
         if (tileChanged) {
           this.hoveredTile = { tx, ty };
           this.drawHoverOverlay(tx, ty);
@@ -1484,6 +1520,16 @@ export class IsoRenderer {
       if (isClick) {
         const world = this.camera.screenToWorld(sx, sy);
         const hit = this.pickEntityAtWorld(world.x, world.y);
+
+        if (e.button === 0 && !hit && !this.placementPreview && !this.spellPreview) {
+          const expHit = this.pickExpansionSignAtWorld(world.x, world.y);
+          if (expHit !== null) {
+            this.callbacks.onExpansionClick?.(expHit);
+            this.dragButton = 0;
+            return;
+          }
+        }
+
         const t = screenToTile(world.x, world.y);
 
         const nowMs = performance.now();

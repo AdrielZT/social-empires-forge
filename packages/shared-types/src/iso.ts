@@ -98,6 +98,37 @@ export function expansionIdToBounds(expansionId: number): {
 }
 
 /**
+ * Only the central 3x3 block of the 5x5 matrix is playable territory (IDs 7, 8, 9, 12, 13, 14, 17, 18, 19).
+ * The 16 outer-ring expansions are decorative scenery and can never be bought. This matches the
+ * 8 tiers in `expansion_prices.json` (13 is owned from the start) and the classic fully-expanded saves.
+ */
+export function isPlayableExpansion(expansionId: number): boolean {
+  if (!Number.isInteger(expansionId) || expansionId < 1 || expansionId > EXPANSION_GRID_DIM * EXPANSION_GRID_DIM) {
+    return false;
+  }
+  const idx = expansionId - 1;
+  const row = Math.floor(idx / EXPANSION_GRID_DIM);
+  const col = idx % EXPANSION_GRID_DIM;
+  return row >= 1 && row <= EXPANSION_GRID_DIM - 2 && col >= 1 && col <= EXPANSION_GRID_DIM - 2;
+}
+
+/** All playable expansion IDs in ascending order. */
+export const PLAYABLE_EXPANSION_IDS: readonly number[] = Array.from(
+  { length: EXPANSION_GRID_DIM * EXPANSION_GRID_DIM },
+  (_, i) => i + 1
+).filter(isPlayableExpansion);
+
+/** True when `expansionId` is playable and not yet owned, i.e. it may be offered "for sale". */
+export function isPurchasableExpansion(expansionId: number, owned: readonly number[]): boolean {
+  return isPlayableExpansion(expansionId) && !owned.includes(expansionId);
+}
+
+/** Playable expansions not yet owned, in ascending order (the exact set of "EN VENTA" plots). */
+export function getPurchasableExpansionIds(owned: readonly number[]): number[] {
+  return PLAYABLE_EXPANSION_IDS.filter((id) => !owned.includes(id));
+}
+
+/**
  * 8 isometric facing directions; SWF sprites store 5 canonical directions (0..4)
  * and horizontally flip (scaleX = -1) for the remaining 3 mirrored directions.
  */

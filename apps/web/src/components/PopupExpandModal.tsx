@@ -1,3 +1,4 @@
+import { isPurchasableExpansion, PLAYABLE_EXPANSION_IDS } from "@sef/shared-types";
 import { ClassicModalFrame } from "./ClassicFrame.js";
 import { ResourceIcon } from "./GameIcons.js";
 import { useGameStore } from "../store/gameStore.js";
@@ -14,14 +15,17 @@ export function PopupExpandModal(props: {
   const locale = useGameStore((s) => s.locale);
   const resources = useGameStore((s) => s.resources);
   const expansions = useGameStore((s) => s.expansions);
-  const adminMode = useGameStore((s) => s.adminMode);
+  const expansionPrices = useGameStore((s) => s.expansionPrices);
   const es = locale === "es";
 
-  const ownedCount = Math.max(1, expansions.length);
-  const goldCost = adminMode ? 0 : Math.min(250000, 1500 * ownedCount * ownedCount);
-  const cashCost = adminMode ? 0 : Math.min(50, Math.max(2, ownedCount * 2));
-  const canAffordGold = adminMode || resources.coins >= goldCost;
-  const canAffordCash = adminMode || resources.cash >= cashCost;
+  const ownedPlayableCount = PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
+  const tierIdx = Math.max(0, expansions.length - 1);
+  const priceEntry = expansionPrices[Math.min(tierIdx, Math.max(0, expansionPrices.length - 1))];
+  const goldCost = Number(priceEntry?.coins ?? 5000);
+  const cashCost = Number(priceEntry?.cash ?? 10);
+  const purchasable = isPurchasableExpansion(props.expId, expansions);
+  const canAffordGold = purchasable && resources.coins >= goldCost;
+  const canAffordCash = purchasable && resources.cash >= cashCost;
 
   return (
     <ClassicModalFrame
@@ -42,8 +46,8 @@ export function PopupExpandModal(props: {
           </div>
           <p className="text-sm font-semibold text-[#4a2204]">
             {es
-              ? `Actualmente posees ${ownedCount} / 25 territorios. Compra este terreno para reclamar sus recursos y derrotar a los enemigos.`
-              : `You currently own ${ownedCount} / 25 territories. Buy this land to claim its resources and clear enemy camps.`}
+              ? `Actualmente posees ${ownedPlayableCount} / ${PLAYABLE_EXPANSION_IDS.length} territorios. Compra este terreno para reclamar sus recursos y derrotar a los enemigos.`
+              : `You currently own ${ownedPlayableCount} / ${PLAYABLE_EXPANSION_IDS.length} territories. Buy this land to claim its resources and clear enemy camps.`}
           </p>
         </div>
 
@@ -63,7 +67,7 @@ export function PopupExpandModal(props: {
             </span>
             <span className="flex items-center gap-1.5 text-base">
               <ResourceIcon type="gold" size={16} />
-              {adminMode ? (es ? "GRATIS" : "FREE") : goldCost.toLocaleString()}
+              {goldCost.toLocaleString()}
             </span>
           </button>
 
@@ -82,7 +86,7 @@ export function PopupExpandModal(props: {
             </span>
             <span className="flex items-center gap-1.5 text-base">
               <ResourceIcon type="cash" size={16} />
-              {adminMode ? (es ? "GRATIS" : "FREE") : cashCost.toLocaleString()}
+              {cashCost.toLocaleString()}
             </span>
           </button>
         </div>

@@ -40,11 +40,19 @@ export interface ApiRankingEntry {
   losses: number;
 }
 
+export interface ExpansionPriceEntry {
+  coins?: number | string;
+  cash?: number | string;
+  neighbors?: number | string;
+  level?: number | string;
+}
+
 export interface CatalogBundle {
   items: GameItem[];
   magics: MagicSpellDef[];
   goals: GoalDef[];
   levels: LevelDef[];
+  expansionPrices: ExpansionPriceEntry[];
   globals: Record<string, unknown>;
   behaviors: Record<string, UnitBehaviorProfile>;
   maps: ApiMapListEntry[];
@@ -287,6 +295,7 @@ export const gameApi = {
         magicsRes,
         goalsRes,
         levelsRes,
+        expansionPricesRes,
         globalsRes,
         behaviorsRes,
         mapsRes,
@@ -299,6 +308,7 @@ export const gameApi = {
         fetch("/api/game-data/magics"),
         fetch("/api/game-data/goals"),
         fetch("/api/game-data/levels"),
+        fetch("/api/game-data/expansion-prices"),
         fetch("/api/game-data/globals"),
         fetch("/api/game-data/behaviors"),
         fetch("/api/maps"),
@@ -313,6 +323,7 @@ export const gameApi = {
       const magics = magicsRes.ok ? ((await magicsRes.json()) as MagicSpellDef[]) : [];
       const goals = goalsRes.ok ? ((await goalsRes.json()) as GoalDef[]) : [];
       const levels = levelsRes.ok ? ((await levelsRes.json()) as LevelDef[]) : [];
+      const expansionPrices = expansionPricesRes.ok ? ((await expansionPricesRes.json()) as ExpansionPriceEntry[]) : [];
       const globals = globalsRes.ok ? ((await globalsRes.json()) as Record<string, unknown>) : {};
       const behaviors = behaviorsRes.ok ? ((await behaviorsRes.json()) as Record<string, UnitBehaviorProfile>) : {};
       const mapsData = mapsRes.ok ? ((await mapsRes.json()) as { maps: ApiMapListEntry[] }) : { maps: [] };
@@ -326,6 +337,7 @@ export const gameApi = {
         magics,
         goals,
         levels,
+        expansionPrices,
         globals,
         behaviors,
         maps: mapsData.maps,
@@ -360,10 +372,7 @@ export const gameApi = {
       fetchJsonOptional<Record<string, string>>(dataUrl("localization_en.json"), {}),
       fetchJsonOptional<Record<string, string>>(dataUrl("localization_es.json"), {}),
       fetchJsonOptional<LevelDef[]>(dataUrl("levels.json"), []),
-      fetchJsonOptional<{ coins?: number | string; cash?: number | string; level?: number | string }[]>(
-        dataUrl("expansion_prices.json"),
-        []
-      ),
+      fetchJsonOptional<ExpansionPriceEntry[]>(dataUrl("expansion_prices.json"), []),
       fetchJsonOptional<Record<string, unknown>>(dataUrl("globals.json"), {}),
       fetchJsonOptional<unknown>(dataUrl("maps/initial1407.json"), null),
       idbGetAllEmpires()
@@ -386,6 +395,7 @@ export const gameApi = {
       magics,
       goals,
       levels,
+      expansionPrices,
       globals,
       behaviors,
       maps: mapsPayload.maps,
