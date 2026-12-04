@@ -336,4 +336,116 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
 
     renderer.destroy();
   });
+
+  it("compensates packScale in updateSpriteAnimation for units and buildings", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          lastFrameKey: string;
+          animElapsed: number;
+          spriteTopOffset: number;
+          sprite: { scale: { x: number; y: number } };
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dt: number) => void;
+    };
+
+    const makeScaledAtlas = (id: string, packScale?: number): LoadedSpriteAtlas => {
+      const rect = { x: 0, y: 0, w: 120, h: 160, anchorX: 60, anchorY: 140 };
+      const textures = new Map<string, { texture: Texture; rect: typeof rect }>([
+        ["k0", { texture: Texture.EMPTY, rect }]
+      ]);
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 256,
+          atlasHeight: 256,
+          rootFrames: 1,
+          animMode: "loop",
+          ...(packScale !== undefined ? { packScale } : {}),
+          frames: { k0: rect },
+          animations: { f1: { frames: ["k0"], loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const unitDownscaled: RenderEntityData = {
+      uid: 201,
+      itemId: 745,
+      imgName: "745_godzilla",
+      name: "Godzilla",
+      type: "u",
+      tx: 50,
+      ty: 50,
+      width: 1,
+      height: 1,
+      orientation: 1,
+      animState: 0,
+      hp: 1000,
+      maxHp: 1000,
+      flying: false
+    };
+    const unitScaledMirrored: RenderEntityData = {
+      ...unitDownscaled,
+      uid: 202,
+      orientation: 6,
+      scale: 1.2
+    };
+    const unitDefaultScale: RenderEntityData = {
+      ...unitDownscaled,
+      uid: 203,
+      itemId: 10,
+      imgName: "aldeanohombre"
+    };
+    const buildingDownscaled: RenderEntityData = {
+      ...unitDownscaled,
+      uid: 204,
+      itemId: 1394,
+      imgName: "1394_temple_invocation_bahamut_supreme",
+      type: "b",
+      orientation: 0,
+      width: 3,
+      height: 3
+    };
+
+    renderer.setEntities([unitDownscaled, unitScaledMirrored, unitDefaultScale, buildingDownscaled]);
+
+    const vis1 = internal.visuals.get(201)!;
+    vis1.atlas = makeScaledAtlas("745_godzilla", 0.25);
+    internal.updateSpriteAnimation(vis1, 0);
+    expect(vis1.sprite.scale.x).toBeCloseTo(4, 5);
+    expect(vis1.sprite.scale.y).toBeCloseTo(4, 5);
+    expect(vis1.spriteTopOffset).toBe(360);
+
+    const vis2 = internal.visuals.get(202)!;
+    vis2.atlas = makeScaledAtlas("745_godzilla", 0.5);
+    internal.updateSpriteAnimation(vis2, 0);
+    expect(vis2.sprite.scale.x).toBeCloseTo(-2.4, 5);
+    expect(vis2.sprite.scale.y).toBeCloseTo(2.4, 5);
+
+    const vis3 = internal.visuals.get(203)!;
+    vis3.atlas = makeScaledAtlas("aldeanohombre");
+    internal.updateSpriteAnimation(vis3, 0);
+    expect(vis3.sprite.scale.x).toBeCloseTo(1, 5);
+    expect(vis3.sprite.scale.y).toBeCloseTo(1, 5);
+
+    const vis4 = internal.visuals.get(204)!;
+    vis4.atlas = makeScaledAtlas("1394_temple_invocation_bahamut_supreme", 0.5);
+    internal.updateSpriteAnimation(vis4, 0);
+    expect(vis4.sprite.scale.x).toBeCloseTo(2, 5);
+    expect(vis4.sprite.scale.y).toBeCloseTo(2, 5);
+
+    renderer.destroy();
+  });
 });
