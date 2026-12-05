@@ -1,0 +1,320 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { GameItem, SpriteAtlasMetadata } from "@sef/shared-types";
+import { GAME_DATA_DIR, GENERATED_ASSETS_DIR, REPO_ROOT, UPSTREAM_DIR } from "./paths.js";
+
+function extractPathSet(pathsTsSrc: string, setName: string): Set<string> {
+  const re = new RegExp(`const ${setName} = new Set<string>\\(\\[([\\s\\S]*?)\\]\\);`);
+  const match = pathsTsSrc.match(re);
+  if (!match) return new Set();
+  const values = new Set<string>();
+  const itemRe = /"([^"]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(match[1]!)) !== null) {
+    values.add(m[1]!);
+  }
+  return values;
+}
+
+function walkJsonFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkJsonFiles(full));
+    else if (entry.isFile() && entry.name.endsWith(".json")) out.push(full);
+  }
+  return out.sort();
+}
+
+function main(): void {
+  const spritesDir = path.join(GENERATED_ASSETS_DIR, "sprites");
+  const thumbsDir = path.join(GENERATED_ASSETS_DIR, "ui", "thumbs");
+  const itemsPath = path.join(GAME_DATA_DIR, "items.json");
+  const mapsDir = path.join(GAME_DATA_DIR, "maps");
+  const pathsTsPath = path.join(REPO_ROOT, "apps", "web", "src", "api", "paths.ts");
+
+  if (!fs.existsSync(spritesDir) || !fs.existsSync(itemsPath)) {
+    throw new Error("Missing assets/generated/sprites or packages/game-data/data/items.json");
+  }
+
+  const upstreamSpritesDir = path.join(UPSTREAM_DIR, "assets", "buildingsprites");
+  const upstreamSwfStems = new Set<string>();
+  if (fs.existsSync(upstreamSpritesDir)) {
+    for (const fn of fs.readdirSync(upstreamSpritesDir)) {
+      if (fn.endsWith(".swf")) upstreamSwfStems.add(fn.slice(0, -4));
+    }
+  }
+
+  const items = JSON.parse(fs.readFileSync(itemsPath, "utf-8")) as GameItem[];
+  const itemsById = new Map<number, GameItem>(items.map((it) => [it.id, it]));
+  const itemsByImg = new Map<string, GameItem[]>();
+  for (const it of items) {
+    if (!it.imgName) continue;
+    const list = itemsByImg.get(it.imgName) ?? [];
+    list.push(it);
+    itemsByImg.set(it.imgName, list);
+  }
+
+  // Index generated sprites (.atlas.json + .webp)
+  const validSprites = new Map<string, SpriteAtlasMetadata>();
+  const brokenAtlases: { id: string; reason: string }[] = [];
+  for (const fn of fs.readdirSync(spritesDir).sort()) {
+    if (!fn.endsWith(".atlas.json")) continue;
+    const id = fn.replace(/\.atlas\.json$/, "");
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(spritesDir, fn), "utf-8")) as SpriteAtlasMetadata;
+      const webpFull = path.join(GENERATED_ASSETS_DIR, meta.atlasImage);
+      if (!fs.existsSync(webpFull) || fs.statSync(webpFull).size === 0) {
+        brokenAtlases.push({ id, reason: "missing_or_empty_webp" });
+        continue;
+      }
+      validSprites.set(id, meta);
+    } catch (err) {
+      brokenAtlases.push({ id, reason: String(err) });
+    }
+  }
+
+  // Index generated thumbnails
+  const thumbsExt = new Map<string, string>();
+  if (fs.existsSync(thumbsDir)) {
+    for (const fn of fs.readdirSync(thumbsDir).sort()) {
+      const dot = fn.lastIndexOf(".");
+      if (dot <= 0) continue;
+      const stem = fn.slice(0, dot);
+      const ext = fn.slice(dot + 1).toLowerCase();
+      thumbsExt.set(stem, ext);
+    }
+  }
+
+  const pathsSrc = fs.readFileSync(pathsTsPath, "utf-8");
+  const pngStems = extractPathSet(pathsSrc, "PNG_THUMB_STEMS");
+  const spriteFallback = extractPathSet(pathsSrc, "SPRITE_FALLBACK_THUMBS");
+  const noThumbOrSprite = extractPathSet(pathsSrc, "NO_THUMB_OR_SPRITE");
+
+  // 1. Cross-check catalog items against generated sprites and paths.ts
+  const recoverableMissingWebSprites: { id: number; type: string; imgName: string; name: string; hasThumb: boolean }[] = [];
+  const deprecatedOrNoUpstreamSwf: { id: number; type: string; imgName: string; name: string; hasThumb: boolean }[] = [];
+  const expectedUpstreamMissing: { id: number; type: string; imgName: string; name: string }[] = [];
+  const mobileOnlyMissingSprites: number[] = [];
+
+  for (const it of items) {
+    if (!it.imgName) continue;
+    if (validSprites.has(it.imgName)) continue;
+    if (it.onlyMobile) {
+      mobileOnlyMissingSprites.push(it.id);
+      continue;
+    }
+    if (noThumbOrSprite.has(it.imgName)) {
+      expectedUpstreamMissing.push({ id: it.id, type: it.type, imgName: it.imgName, name: it.name });
+      continue;
+    }
+    const isDeprecatedOrNoSwf =
+      !it.inStore &&
+      (it.name.includes("(Erase)") ||
+        (it.id >= 49987 && it.id <= 50030) ||
+        (upstreamSwfStems.size > 0 && !upstreamSwfStems.has(it.imgName)));
+    if (isDeprecatedOrNoSwf) {
+      deprecatedOrNoUpstreamSwf.push({
+        id: it.id,
+        type: it.type,
+        imgName: it.imgName,
+        name: it.name,
+        hasThumb: thumbsExt.has(it.imgName)
+      });
+    } else {
+      recoverableMissingWebSprites.push({
+        id: it.id,
+        type: it.type,
+        imgName: it.imgName,
+        name: it.name,
+        hasThumb: thumbsExt.has(it.imgName)
+      });
+    }
+  }
+
+  // 2. Cross-check all map JSONs
+  const mapItemsMissingSprite: { itemId: number; imgName: string; maps: string[] }[] = [];
+  const missingByItemId = new Map<number, { imgName: string; maps: Set<string> }>();
+  for (const mp of walkJsonFiles(mapsDir)) {
+    const raw = JSON.parse(fs.readFileSync(mp, "utf-8")) as {
+      items?: unknown[];
+      maps?: { items?: unknown[] }[];
+    };
+    const arr = Array.isArray(raw.maps) ? (raw.maps[0]?.items ?? []) : (raw.items ?? []);
+    const relMap = path.relative(mapsDir, mp);
+    for (const row of arr) {
+      if (!Array.isArray(row) || row.length === 0) continue;
+      const iid = Number(row[0]);
+      const it = itemsById.get(iid);
+      if (!it || !validSprites.has(it.imgName)) {
+        const entry = missingByItemId.get(iid) ?? {
+          imgName: it?.imgName ?? "<unknown>",
+          maps: new Set<string>()
+        };
+        entry.maps.add(relMap);
+        missingByItemId.set(iid, entry);
+      }
+    }
+  }
+  for (const [itemId, info] of missingByItemId) {
+    mapItemsMissingSprite.push({ itemId, imgName: info.imgName, maps: Array.from(info.maps).sort() });
+  }
+
+  // 3. Cross-check paths.ts sets
+  const webUniqueImgs = Array.from(
+    new Set(items.filter((i) => !i.onlyMobile && i.imgName).map((i) => i.imgName))
+  ).sort();
+
+  const wrongPngExt = webUniqueImgs.filter((s) => thumbsExt.get(s) === "png" && !pngStems.has(s));
+  const missingSpriteFallback = webUniqueImgs.filter(
+    (s) => !thumbsExt.has(s) && validSprites.has(s) && !spriteFallback.has(s)
+  );
+  const missingNoThumbOrSprite = webUniqueImgs.filter(
+    (s) => !thumbsExt.has(s) && !validSprites.has(s) && !noThumbOrSprite.has(s)
+  );
+  const staleInNoThumbOrSprite = Array.from(noThumbOrSprite)
+    .filter((s) => validSprites.has(s) || thumbsExt.has(s))
+    .sort();
+
+  // 4. Atlas quality checks (packScale, composite 640 clip, tiny loop buildings, unit f1 vs f6)
+  const missingPackScale: string[] = [];
+  const compositeNear640: { id: string; maxOrigDim: number }[] = [];
+  const tinyLoopBuildings: { id: string; widthTiles: number; origW: number; origH: number }[] = [];
+  const brokenUnitIdle: { id: string; reason: string }[] = [];
+
+  for (const [id, meta] of validSprites) {
+    if (typeof meta.packScale !== "number" || meta.packScale <= 0) {
+      missingPackScale.push(id);
+    }
+    const ps = meta.packScale && meta.packScale > 0 ? meta.packScale : 1;
+
+    let maxCompOrig = 0;
+    for (const [fk, fr] of Object.entries(meta.frames)) {
+      if (fk.startsWith("c_")) {
+        maxCompOrig = Math.max(maxCompOrig, fr.w / ps, fr.h / ps);
+      }
+    }
+    if (maxCompOrig >= 638 && maxCompOrig <= 642) {
+      compositeNear640.push({ id, maxOrigDim: Math.round(maxCompOrig) });
+    }
+
+    const linkedItems = itemsByImg.get(id) ?? [];
+    const isBuilding = linkedItems.some((i) => i.type === "b");
+    const isUnit = linkedItems.some((i) => i.type === "u");
+
+    if (isBuilding && meta.animMode === "loop") {
+      const f1 = meta.animations.f1?.frames ?? [];
+      const fr0 = f1[0] ? meta.frames[f1[0]] : undefined;
+      const wTiles = Math.max(...linkedItems.filter((i) => i.type === "b").map((i) => i.width), 1);
+      if (fr0 && wTiles >= 2 && fr0.w / ps < wTiles * 108 * 0.45) {
+        tinyLoopBuildings.push({
+          id,
+          widthTiles: wTiles,
+          origW: Math.round(fr0.w / ps),
+          origH: Math.round(fr0.h / ps)
+        });
+      }
+    }
+
+    if (isUnit) {
+      const f1 = meta.animations.f1?.frames ?? [];
+      const f6 = meta.animations.f6?.frames ?? [];
+      if (f1.length === 0) {
+        brokenUnitIdle.push({ id, reason: "missing_f1" });
+      } else if (f6.length > 0) {
+        const fr1 = meta.frames[f1[0]!];
+        const fr6 = meta.frames[f6[0]!];
+        if (fr1 && fr6) {
+          const m1 = Math.max(fr1.w, fr1.h);
+          const m6 = Math.max(fr6.w, fr6.h);
+          if (m6 > 0 && m1 / m6 < 0.58) {
+            brokenUnitIdle.push({ id, reason: `tiny_f1(${fr1.w}x${fr1.h}_vs_${fr6.w}x${fr6.h})` });
+          }
+        }
+      }
+    }
+  }
+
+  const report = {
+    totals: {
+      catalogItems: items.length,
+      validSprites: validSprites.size,
+      thumbs: thumbsExt.size,
+      brokenAtlases: brokenAtlases.length,
+      expectedUpstreamMissing: expectedUpstreamMissing.length,
+      deprecatedOrNoUpstreamSwf: deprecatedOrNoUpstreamSwf.length,
+      mobileOnlyMissingSprites: mobileOnlyMissingSprites.length
+    },
+    recoverableMissingWebSprites,
+    deprecatedOrNoUpstreamSwf,
+    mapItemsMissingSprite,
+    pathsMismatches: {
+      wrongPngExt,
+      missingSpriteFallback,
+      missingNoThumbOrSprite,
+      staleInNoThumbOrSprite
+    },
+    atlasQuality: {
+      missingPackScaleCount: missingPackScale.length,
+      missingPackScaleSample: missingPackScale.slice(0, 20),
+      compositeNear640Count: compositeNear640.length,
+      compositeNear640Sample: compositeNear640.slice(0, 20),
+      tinyLoopBuildings,
+      brokenUnitIdle
+    }
+  };
+
+  const reportPath = path.join(GENERATED_ASSETS_DIR, "assets-audit-report.json");
+  fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+
+  console.log("[audit-missing-assets] Summary:", {
+    validSprites: validSprites.size,
+    thumbs: thumbsExt.size,
+    brokenAtlases: brokenAtlases.length,
+    recoverableMissingWebSprites: recoverableMissingWebSprites.length,
+    deprecatedOrNoUpstreamSwf: deprecatedOrNoUpstreamSwf.length,
+    mapItemsMissingSprite: mapItemsMissingSprite.length,
+    pathsMismatches:
+      wrongPngExt.length +
+      missingSpriteFallback.length +
+      missingNoThumbOrSprite.length +
+      staleInNoThumbOrSprite.length,
+    missingPackScale: missingPackScale.length,
+    compositeNear640: compositeNear640.length,
+    tinyLoopBuildings: tinyLoopBuildings.length,
+    brokenUnitIdle: brokenUnitIdle.length
+  });
+
+  if (recoverableMissingWebSprites.length > 0) {
+    console.error("[audit-missing-assets] Recoverable missing web sprites:", recoverableMissingWebSprites);
+  }
+  if (mapItemsMissingSprite.length > 0) {
+    console.error("[audit-missing-assets] Map items missing sprites:", mapItemsMissingSprite);
+  }
+  if (tinyLoopBuildings.length > 0) {
+    console.warn("[audit-missing-assets] Tiny loop buildings:", tinyLoopBuildings);
+  }
+  if (brokenUnitIdle.length > 0) {
+    console.error("[audit-missing-assets] Units with missing/tiny idle f1:", brokenUnitIdle);
+  }
+
+  const pathsMismatchCount =
+    wrongPngExt.length +
+    missingSpriteFallback.length +
+    missingNoThumbOrSprite.length +
+    staleInNoThumbOrSprite.length;
+
+  if (
+    brokenAtlases.length > 0 ||
+    recoverableMissingWebSprites.length > 0 ||
+    mapItemsMissingSprite.length > 0 ||
+    pathsMismatchCount > 0 ||
+    missingPackScale.length > 0 ||
+    brokenUnitIdle.length > 0
+  ) {
+    process.exit(1);
+  }
+}
+
+main();

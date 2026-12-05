@@ -424,13 +424,19 @@ export class IsoRenderer {
     this.placementPreview = preview;
     if (!preview) {
       this.ghostSprite.visible = false;
+      this.ghostSprite.scale.set(1, 1);
     } else {
+      this.ghostSprite.scale.set(1, 1);
       void this.atlasLoader.load(preview.imgName).then((atlas) => {
         if (!atlas || !this.placementPreview || this.placementPreview.imgName !== preview.imgName) return;
         const anim = atlas.meta.animations["f1"] ?? Object.values(atlas.meta.animations)[0];
         const fk = anim?.frames[0] ?? Object.keys(atlas.meta.frames)[0];
         const tex = fk ? atlas.textures.get(fk)?.texture : undefined;
-        if (tex) this.ghostSprite.texture = tex;
+        if (tex) {
+          this.ghostSprite.texture = tex;
+          const ps = atlas.meta.packScale && atlas.meta.packScale > 0 ? 1 / atlas.meta.packScale : 1;
+          this.ghostSprite.scale.set(ps, ps);
+        }
       });
     }
     if (this.hoveredTile) this.drawHoverOverlay(this.hoveredTile.tx, this.hoveredTile.ty);
@@ -1330,7 +1336,8 @@ export class IsoRenderer {
       frameKey = anim.frames[frameIdx]!;
     }
 
-    const effScale = (scale ?? 1) * (enlarged ? 1.45 : 1);
+    const packScale = atlas.meta.packScale && atlas.meta.packScale > 0 ? atlas.meta.packScale : 1;
+    const effScale = ((scale ?? 1) * (enlarged ? 1.45 : 1)) / packScale;
     const cacheSig = `${frameKey}:${flipX}:${effScale.toFixed(2)}`;
     if (vis.lastFrameKey === cacheSig) return;
     vis.lastFrameKey = cacheSig;
@@ -1348,7 +1355,7 @@ export class IsoRenderer {
       sp.x = 0;
       sp.y = 0;
       sp.scale.set(flipX * effScale, effScale);
-      const topH = Math.max(44, Math.min(220, frameEntry.rect.h * ay * effScale));
+      const topH = Math.max(44, Math.min(360, frameEntry.rect.h * ay * effScale));
       if (Math.abs(vis.spriteTopOffset - topH) > 4) {
         vis.spriteTopOffset = topH;
         this.updateStatusOverlays(vis);
@@ -1358,8 +1365,8 @@ export class IsoRenderer {
       let bx = 0.5;
       if (frameEntry.rect.w > 0 && frameEntry.rect.anchorX < 0) {
         const trimLeft = -frameEntry.rect.anchorX;
-        const expectedFootW = width * ISO_TILE_WIDTH;
-        if (frameEntry.rect.w + trimLeft <= expectedFootW + 24) {
+        const expectedFootW = width * ISO_TILE_WIDTH * packScale;
+        if (frameEntry.rect.w + trimLeft <= expectedFootW + 24 * packScale) {
           bx = Math.max(0.3, Math.min(0.7, (expectedFootW * 0.5 - trimLeft) / frameEntry.rect.w));
         }
       }

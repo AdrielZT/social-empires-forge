@@ -39,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: assets/generated
-          key: sef-assets-1.4.07-v3
+          key: sef-assets-1.4.07-v4
 
       - name: Restore or compile game assets (1.4.07)
         env:
@@ -47,12 +47,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -f assets/generated/manifest.json ]; then
-            echo "[pages] Cache miss — checking GitHub Release assets-v1.4.07..."
-            if gh release download assets-v1.4.07 -p social-empires-forge-assets-1.4.07.tar.gz -D /tmp; then
+            echo "[pages] Cache miss — checking GitHub Release assets-v1.4.07-v4..."
+            if gh release download assets-v1.4.07-v4 -p social-empires-forge-assets-1.4.07-v4.tar.gz -D /tmp; then
               mkdir -p assets/generated
-              tar -xzf /tmp/social-empires-forge-assets-1.4.07.tar.gz -C assets/generated
-              rm -f /tmp/social-empires-forge-assets-1.4.07.tar.gz
-              echo "[pages] Restored assets/generated from Release assets-v1.4.07."
+              tar -xzf /tmp/social-empires-forge-assets-1.4.07-v4.tar.gz -C assets/generated
+              rm -f /tmp/social-empires-forge-assets-1.4.07-v4.tar.gz
+              echo "[pages] Restored assets/generated from Release assets-v1.4.07-v4."
             else
               echo "[pages] First-time build — compiling 1.4.07 assets from upstream..."
               python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
@@ -60,7 +60,7 @@ jobs:
             fi
           fi
 
-          if [ ! -f assets/generated/ui/hud/bg_bottom_bar.webp ] || [ ! -f assets/generated/ui/hud/res_2.webp ] || [ ! -f assets/generated/sprites/1233_criadero.atlas.json ] || ! grep -q '"animMode":"loop"' assets/generated/sprites/1233_criadero.atlas.json; then
+          if [ ! -f assets/generated/ui/hud/bg_bottom_bar.webp ] || [ ! -f assets/generated/ui/hud/res_2.webp ] || [ ! -f assets/generated/sprites/1233_criadero.atlas.json ] || ! grep -q '"animMode":"loop"' assets/generated/sprites/1233_criadero.atlas.json || [ ! -f assets/generated/sprites/745_godzilla.atlas.json ] || ! grep -q '"packScale":' assets/generated/sprites/745_godzilla.atlas.json; then
             echo "[pages] Extracting 1.4.07 HUD UI sprites & patching animated buildings/dragons..."
             python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
             pnpm assets:patch-animated
@@ -71,13 +71,13 @@ jobs:
             exit 1
           fi
 
-          if ! gh release view assets-v1.4.07 >/dev/null 2>&1; then
-            echo "[pages] Archiving compiled assets to GitHub Release assets-v1.4.07 for fast future deploys..."
-            tar -czf /tmp/social-empires-forge-assets-1.4.07.tar.gz -C assets/generated .
-            gh release create assets-v1.4.07 /tmp/social-empires-forge-assets-1.4.07.tar.gz \
-              --title "Social Empires Forge Compiled Assets (1.4.07)" \
-              --notes "Compiled WebP sprite atlases, terrain tiles, SFX/music audio, and UI thumbnails for Social Empires Forge 1.4.07."
-            rm -f /tmp/social-empires-forge-assets-1.4.07.tar.gz
+          if ! gh release view assets-v1.4.07-v4 >/dev/null 2>&1; then
+            echo "[pages] Archiving compiled assets to GitHub Release assets-v1.4.07-v4 for fast future deploys..."
+            tar -czf /tmp/social-empires-forge-assets-1.4.07-v4.tar.gz -C assets/generated .
+            gh release create assets-v1.4.07-v4 /tmp/social-empires-forge-assets-1.4.07-v4.tar.gz \
+              --title "Social Empires Forge Compiled Assets (1.4.07-v4)" \
+              --notes "Compiled WebP sprite atlases (with full composite bounds, vector unit animations, and packScale metadata), terrain tiles, SFX/music audio, and UI thumbnails for Social Empires Forge 1.4.07."
+            rm -f /tmp/social-empires-forge-assets-1.4.07-v4.tar.gz
           fi
 
       - name: Build static web app for GitHub Pages

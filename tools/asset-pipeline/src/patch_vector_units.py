@@ -28,6 +28,7 @@ from extract_sprites import parse_sprite_timeline, shelf_pack
 from patch_animated_buildings import (
     ITEMS_JSON_PATH,
     MANIFEST_PATH,
+    REPO_ROOT,
     SPRITES_OUT,
     locate_ffdec_jar,
     locate_upstream_buildingsprites,
@@ -35,21 +36,28 @@ from patch_animated_buildings import (
 )
 
 MAX_FRAMES_PER_CLIP = 8
-MAX_UNIT_FRAME_DIM = 220
+REPORTS_PATH = REPO_ROOT / "assets" / "generated" / "sprites-extract-report.json"
 
 
-def inspect_unit_swf_clips(swf_path: Path) -> tuple[float, dict[int, int], dict[int, int]]:
+def inspect_unit_swf_clips(
+    swf_path: Path,
+) -> tuple[float, int | None, dict[int, tuple[str, int, float, float]], dict[int, int]]:
     """
-    Returns (fps, frame_idx_to_child_cid, child_cid_to_frame_count) for a unit SWF.
+    Returns (fps, root_cid, frame_idx_to_spec, child_cid_to_frame_count) for a unit SWF.
     frame_idx is 1-based (`f1..fN`).
+    spec is either:
+      - ("child", child_cid, sx, sy) when root frame holds a single animated child DefineSprite wrapper
+      - ("root_frame", frame_idx, 1.0, 1.0) when root frame holds shapes or multiple objects (e.g. shadow + body)
     """
     raw = swf_path.read_bytes()
+    if len(raw) < 12:
+        return 24.0, None, {}, {}
     if raw[:3] == b"CWS":
         data = b"FWS" + raw[3:8] + zlib.decompress(raw[8:])
     elif raw[:3] == b"FWS":
         data = raw
     else:
-        return 24.0, {}, {}
+        return 24.0, None, {}, {}
 
     nbits = data[8] >> 3
     rect_bytes = (5 + nbits * 4 + 7) // 8
@@ -99,70 +107,113 @@ def inspect_unit_swf_clips(swf_path: Path) -> tuple[float, dict[int, int], dict[
     if root_cid is None:
         root_cid = next((cid for cid, nm in symbols if cid in sprites and cid != 0), None)
     if root_cid is None:
-        return fps, {}, {}
+        return fps, None, {}, {}
 
     _rf, rsf = sprites[root_cid]
-    frame_to_cid: dict[int, int] = {}
+    frame_specs: dict[int, tuple[str, int, float, float]] = {}
     cid_fcnt: dict[int, int] = {}
 
     for idx, frame_objs in enumerate(rsf, 1):
-        # Descend 1-2 levels if wrapped in a single-frame container
-        children = [ch for _, ch, _ in frame_objs if ch in sprites]
-        if not children:
-            continue
-        best_ch = max(children, key=lambda c: sprites[c][0])
-        # If best_ch has 1 frame and wraps a single animated DefineSprite, descend once
-        if sprites[best_ch][0] <= 1 and sprites[best_ch][1]:
-            sub_children = [ch for _, ch, _ in sprites[best_ch][1][0] if ch in sprites]
-            if sub_children:
-                best_ch = max(sub_children, key=lambda c: sprites[c][0])
-        frame_to_cid[idx] = best_ch
-        cid_fcnt[best_ch] = sprites[best_ch][0]
+        if len(frame_objs) == 1 and frame_objs[0][1] in sprites:
+            ch = frame_objs[0][1]
+            cmat = frame_objs[0][2]
+            sx = abs(cmat[0]) if abs(cmat[0]) > 0.05 else 1.0
+            sy = abs(cmat[1]) if abs(cmat[1]) > 0.05 else 1.0
+            if (
+                sprites[ch][0] <= 1
+                and sprites[ch][1]
+                and len(sprites[ch][1][0]) == 1
+                and sprites[ch][1][0][0][1] in sprites
+            ):
+                sub_ch = sprites[ch][1][0][0][1]
+                sub_mat = sprites[ch][1][0][0][2]
+                sx *= abs(sub_mat[0]) if abs(sub_mat[0]) > 0.05 else 1.0
+                sy *= abs(sub_mat[1]) if abs(sub_mat[1]) > 0.05 else 1.0
+                ch = sub_ch
+            if sprites[ch][0] > 1:
+                frame_specs[idx] = ("child", ch, sx, sy)
+                cid_fcnt[ch] = sprites[ch][0]
+            else:
+                frame_specs[idx] = ("root_frame", idx, 1.0, 1.0)
+        elif frame_objs:
+            frame_specs[idx] = ("root_frame", idx, 1.0, 1.0)
 
-    return fps, frame_to_cid, cid_fcnt
+    return fps, root_cid, frame_specs, cid_fcnt
 
 
 def discover_frozen_unit_sprites() -> list[str]:
-    """Auto-discovers ALL unit sprites whose atlas currently has 1-frame walk & attack clips."""
+    """Auto-discovers pure-vector or frozen unit sprites needing FFDec clip patching."""
     if not ITEMS_JSON_PATH.exists():
         return []
     items = json.loads(ITEMS_JSON_PATH.read_text(encoding="utf-8"))
     unit_imgs = sorted({i["imgName"] for i in items if i.get("type") == "u" and i.get("imgName")})
+    vector_only_ids: set[str] = set()
+    if REPORTS_PATH.exists():
+        try:
+            rep = json.loads(REPORTS_PATH.read_text(encoding="utf-8"))
+            vector_only_ids = {e["id"] for e in rep.get("vectorOnly", []) if e.get("id")}
+        except Exception:
+            pass
+
     force = os.environ.get("SE_UNIT_ANIM_FORCE") == "1"
     frozen: list[str] = []
     for img in unit_imgs:
         p = SPRITES_OUT / f"{img}.atlas.json"
         if not p.exists():
             continue
-        if force:
-            frozen.append(img)
-            continue
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
             anims = d.get("animations", {})
-            f6 = len(anims.get("f6", {}).get("frames", []))
-            f11 = len(anims.get("f11", {}).get("frames", []))
-            if f6 <= 1 and f11 <= 1 and len(anims) >= 6:
+            frames = d.get("frames", {})
+            fkeys = list(frames.keys())
+            is_pack_vec = any(k.startswith("v") and k[1:].isdigit() for k in fkeys)
+            is_patch_vec = any((k.startswith("c") and not k.startswith("c_")) or (k.startswith("r") and k[1:].isdigit()) for k in fkeys)
+            is_vector_unit = img in vector_only_ids or is_pack_vec or is_patch_vec
+            f1_list = anims.get("f1", {}).get("frames", [])
+            f6_list = anims.get("f6", {}).get("frames", [])
+            f11_list = anims.get("f11", {}).get("frames", [])
+
+            is_missing_core = len(f1_list) == 0 or (len(f6_list) <= 1 and len(f11_list) <= 1 and len(anims) >= 6)
+            if force and (is_vector_unit or is_missing_core):
                 frozen.append(img)
+                continue
+            if is_missing_core:
+                frozen.append(img)
+            elif is_vector_unit:
+                if d.get("packScale") is None or not f1_list:
+                    frozen.append(img)
+                elif f6_list and f1_list[0] in frames and f6_list[0] in frames:
+                    f1_max = max(frames[f1_list[0]]["w"], frames[f1_list[0]]["h"])
+                    f6_max = max(frames[f6_list[0]]["w"], frames[f6_list[0]]["h"])
+                    if f6_max > 0 and f1_max < f6_max * 0.65:
+                        frozen.append(img)
         except Exception:
             continue
     return frozen
 
 
 def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dict[str, Any] | None:
-    fps, frame_to_cid, cid_fcnt = inspect_unit_swf_clips(swf_path)
-    if not frame_to_cid:
+    fps, root_cid, frame_specs, cid_fcnt = inspect_unit_swf_clips(swf_path)
+    if not frame_specs or root_cid is None:
         return None
-    # Require at least one animated child sprite (> 1 frame)
     if max(cid_fcnt.values(), default=1) <= 1:
         return None
 
-    # Prioritize core gameplay states: f1..f5 (idle), f6..f10 (walk), f11..f15 (attack), f16..f20 (die)
-    # so complex dragons with 30+ special sub-sprites export cleanly in ~10-15s without FFDec timeouts.
-    core_cids = {cid for fidx, cid in frame_to_cid.items() if 1 <= fidx <= 20}
-    if not core_cids:
-        core_cids = set(frame_to_cid.values())
-    selected_cids = sorted(core_cids)
+    core_specs = {fidx: spec for fidx, spec in frame_specs.items() if 1 <= fidx <= 20}
+    if not core_specs:
+        core_specs = frame_specs
+
+    selected_cids_set: set[int] = set()
+    need_root_frames = False
+    for spec in core_specs.values():
+        if spec[0] == "child":
+            selected_cids_set.add(spec[1])
+        else:
+            need_root_frames = True
+    if need_root_frames:
+        selected_cids_set.add(root_cid)
+
+    selected_cids = sorted(selected_cids_set)
     select_arg = ",".join(str(c) for c in selected_cids)
 
     with tempfile.TemporaryDirectory(prefix=f"sef_unit_{sprite_id}_") as tmp:
@@ -192,7 +243,6 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
             print(f"[patch-vector-units] WARN FFDec failed for {sprite_id}: {exc}")
             return None
 
-        # Map DefineSprite_<cid> -> list of PNGs
         cid_to_pngs: dict[int, list[Path]] = {}
         for d in out_dir.iterdir():
             if not d.is_dir():
@@ -207,15 +257,40 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
         if not cid_to_pngs:
             return None
 
-        # Load and uniformly sample each unique cid clip (consistent union bbox per clip -> zero jitter)
         imgs: list[tuple[str, Image.Image]] = []
         anchors: dict[str, tuple[float, float]] = {}
-        cid_frame_keys: dict[int, list[str]] = {}
+        cid_frame_keys: dict[tuple[int, float, float], list[str]] = {}
+        root_frame_key: dict[int, str] = {}
 
-        # Limit max frames per clip dynamically if there are many unique clips
-        max_per_clip = MAX_FRAMES_PER_CLIP if len(cid_to_pngs) <= 22 else 6
+        # Export any needed root frames (e.g. f1..f5 idle poses composed on root timeline)
+        if need_root_frames and root_cid in cid_to_pngs:
+            root_png_by_num = {numeric_stem(p): p for p in cid_to_pngs[root_cid]}
+            for fidx, spec in sorted(core_specs.items()):
+                if spec[0] != "root_frame":
+                    continue
+                p = root_png_by_num.get(fidx)
+                if not p:
+                    continue
+                try:
+                    im = Image.open(p).convert("RGBA")
+                    bb = im.getbbox()
+                    if not bb:
+                        continue
+                    c = im.crop(bb)
+                    key = f"r{fidx}"
+                    imgs.append((key, c))
+                    anchors[key] = (round(c.width * 0.5, 2), round(c.height * 0.88, 2))
+                    root_frame_key[fidx] = key
+                except Exception:
+                    continue
 
-        for cid, pngs in sorted(cid_to_pngs.items()):
+        child_specs = {(spec[1], round(spec[2], 3), round(spec[3], 3)) for spec in core_specs.values() if spec[0] == "child"}
+        max_per_clip = MAX_FRAMES_PER_CLIP if len(child_specs) <= 22 else 6
+
+        for cid, sx, sy in sorted(child_specs):
+            pngs = cid_to_pngs.get(cid)
+            if not pngs:
+                continue
             stride = max(1, math.ceil(len(pngs) / max_per_clip))
             sampled = pngs[::stride]
             if len(pngs) > 1 and len(sampled) < 2:
@@ -244,28 +319,34 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
 
             ux0, uy0, ux1, uy1 = union_bbox
             clip_keys: list[str] = []
+            need_child_scale = abs(sx - 1.0) > 0.03 or abs(sy - 1.0) > 0.03
             for fi, im in enumerate(loaded, 1):
                 c = im.crop((ux0, uy0, ux1, uy1))
-                if max(c.width, c.height) > MAX_UNIT_FRAME_DIM:
-                    s = MAX_UNIT_FRAME_DIM / max(c.width, c.height)
-                    c = c.resize((max(1, int(c.width * s)), max(1, int(c.height * s))), Image.Resampling.LANCZOS)
-                key = f"c{cid}_{fi}"
+                if need_child_scale:
+                    c = c.resize(
+                        (max(1, int(round(c.width * sx))), max(1, int(round(c.height * sy)))),
+                        Image.Resampling.LANCZOS,
+                    )
+                key = f"c{cid}_{fi}" if not need_child_scale else f"c{cid}_{int(round(sx*100))}_{fi}"
                 imgs.append((key, c))
                 anchors[key] = (round(c.width * 0.5, 2), round(c.height * 0.88, 2))
                 clip_keys.append(key)
-            cid_frame_keys[cid] = clip_keys
+            cid_frame_keys[(cid, sx, sy)] = clip_keys
 
         if not imgs:
             return None
 
         animations: dict[str, dict[str, Any]] = {}
-        for fidx, cid in sorted(frame_to_cid.items()):
-            keys = cid_frame_keys.get(cid)
-            if not keys:
-                continue
-            # Die frames (16..20) do not loop; idle/walk/attack/specials loop cleanly
+        for fidx, spec in sorted(core_specs.items()):
             is_die = 16 <= fidx <= 20
-            animations[f"f{fidx}"] = {"frames": keys, "loop": not is_die}
+            if spec[0] == "root_frame":
+                rk = root_frame_key.get(fidx)
+                if rk:
+                    animations[f"f{fidx}"] = {"frames": [rk], "loop": not is_die}
+            else:
+                keys = cid_frame_keys.get((spec[1], round(spec[2], 3), round(spec[3], 3)))
+                if keys:
+                    animations[f"f{fidx}"] = {"frames": keys, "loop": not is_die}
 
         if not animations:
             return None
@@ -294,6 +375,7 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
             "atlasWidth": atlas.width,
             "atlasHeight": atlas.height,
             "rootFrames": len(animations),
+            "packScale": round(scale, 4),
             "frames": frames_meta,
             "animations": animations,
         }
