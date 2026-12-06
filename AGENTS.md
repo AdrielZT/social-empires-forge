@@ -33,3 +33,10 @@ Los archivos `GameController.ts`, `BattleEngine.ts`, `IsoRenderer.ts` y `applyCo
 - El objetivo principal de despliegue es **GitHub Pages (`IS_STATIC_MODE=true`)**. Todo cambio en carga de datos, comandos o persistencia debe funcionar en modo estático (IndexedDB) y no depender solo del servidor local.
 - Para cualquier bug de lógica en `packages/engine-sim/**`, prioriza escribir o actualizar un test unitario que reproduzca el fallo antes de darlo por cerrado.
 - Al finalizar una tarea, ejecuta la compilación/verificación correspondiente (`pnpm build:pages` o tests del paquete afectado) para confirmar que no hay errores de TypeScript ni roturas de build.
+
+## 6. Reglas de Paridad 1:1 y Preparación para Expansiones
+- **Trabajo estricto por bloques:** Toda sesión trabaja únicamente sobre el bloque asignado de `docs/PARITY_CHECKLIST.md`. No mezcles tickets de bloques distintos ni adelantes trabajo del Bloque 7 (cuentas/backend) antes de cerrar los Bloques 1 a 6.
+- **Preparación Multimapa (Prohibido seguir hardcodeando `maps[0]`):** Siempre que modifiques código que lea o escriba en `save.maps[0]`, refactoriza esa función puntual para recibir `activeMapIndex` / `mapId` (con valor por defecto `0` para no romper nada), dejando el motor listo para múltiples mapas de civilizaciones.
+- **Datos sobre Código (Extensibilidad):** Prohibido agregar nuevos IDs de ítems, subcategorías o listas de assets hardcodeados en TypeScript (`IsoRenderer.ts`, `applyCommand.ts`, `paths.ts`). Cuando un ticket toque reglas hardcodeadas existentes, muévelas a propiedades configurables en `packages/game-data/data/` o contratos de datos.
+- **Paridad visual con referencia obligatoria:** Antes de rediseñar un modal, interior o pantalla del juego original, solicita al usuario una captura de referencia del juego clásico en vez de inventar la interfaz. Prioriza plantillas reutilizables alimentadas por datos.
+- **Verificación por bloque:** Todo cambio en lógica de juego (`packages/engine-sim/**`) debe incluir tests unitarios; al cerrar cada bloque completo, valida que `pnpm build:pages` compile limpio y corre `tests/e2e/verify-game.mjs` si aplica.
