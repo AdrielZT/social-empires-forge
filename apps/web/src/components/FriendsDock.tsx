@@ -135,7 +135,7 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
         disabled={clampedOffset <= 0}
         onClick={() => setOffset((o) => Math.max(0, o - 1))}
         aria-label={locale === "es" ? "Amigos anteriores" : "Previous friends"}
-        className="flex h-14 w-5 shrink-0 items-center justify-center rounded-md border border-[#b47b19] bg-gradient-to-b from-[#fef08a] to-[#eab308] text-xs font-black text-[#5c2c06] shadow cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+        className="flex h-16 w-6 shrink-0 items-center justify-center rounded-md border border-[#b47b19] bg-gradient-to-b from-[#fef08a] to-[#eab308] text-sm font-black text-[#5c2c06] shadow cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
       >
         ◀
       </button>
@@ -156,7 +156,7 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
                   ? `${card.name} (Nv.${card.level}) — Clic para visitar`
                   : `${card.name} (Lv.${card.level}) — Click to visit`
               }
-              className={`relative flex h-[78px] w-[62px] flex-col items-center justify-between rounded-lg border-2 p-1 transition cursor-pointer shadow-sm ${
+              className={`relative flex h-[88px] w-[68px] flex-col items-center justify-between rounded-lg border-2 p-1.5 transition cursor-pointer shadow-sm ${
                 isVisitingThis
                   ? "border-emerald-600 bg-emerald-50 ring-2 ring-emerald-400"
                   : card.isKing
@@ -165,12 +165,12 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
               }`}
             >
               {/* Name on top */}
-              <span className="w-full truncate text-center text-[9px] font-black leading-none text-[#3d1f07]">
+              <span className="w-full truncate text-center text-[10px] font-black leading-none text-[#3d1f07]">
                 {card.name}
               </span>
 
               {/* Portrait Frame + Golden Star Level Badge on top-right */}
-              <div className="relative h-11 w-11 overflow-hidden rounded border border-[#b88635] bg-[#d9c79e]">
+              <div className="relative h-12 w-12 overflow-hidden rounded border border-[#b88635] bg-[#d9c79e]">
                 {card.avatarUrl ? (
                   <img
                     src={card.avatarUrl}
@@ -179,19 +179,19 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
                     draggable={false}
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#6b4423] to-[#3b210e] text-xs font-black text-amber-200">
+                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#6b4423] to-[#3b210e] text-sm font-black text-amber-200">
                     {card.name.slice(0, 2).toUpperCase()}
                   </div>
                 )}
               </div>
 
               {/* Golden Star Level Badge */}
-              <span className="absolute right-0.5 top-3.5 flex h-5 w-5 items-center justify-center rounded-full border border-[#78350f] bg-gradient-to-b from-[#fef08a] via-[#facc15] to-[#ca8a04] text-[8px] font-black text-[#3b1a04] shadow">
+              <span className="absolute right-0.5 top-4 flex h-5 w-5 items-center justify-center rounded-full border border-[#78350f] bg-gradient-to-b from-[#fef08a] via-[#facc15] to-[#ca8a04] text-[9px] font-black text-[#3b1a04] shadow">
                 {card.level}
               </span>
 
               {/* Footer Subtitle */}
-              <span className="w-full truncate text-center text-[8px] font-extrabold leading-none text-[#784919]">
+              <span className="w-full truncate text-center text-[9px] font-extrabold leading-none text-[#784919]">
                 {card.badgeText ?? (locale === "es" ? "Vecino" : "Neighbor")}
               </span>
             </button>
@@ -202,15 +202,15 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
         {Array.from({ length: emptySlots }).map((_, idx) => (
           <div
             key={`empty-${idx}`}
-            className="hidden sm:flex h-[78px] w-[62px] flex-col items-center justify-between rounded-lg border border-dashed border-[#c7a265] bg-[#f7ebd0]/65 p-1 opacity-75"
+            className="hidden sm:flex h-[88px] w-[68px] flex-col items-center justify-between rounded-lg border border-dashed border-[#c7a265] bg-[#f7ebd0]/65 p-1.5 opacity-75"
           >
-            <span className="text-[8px] font-bold text-[#8a602e]">
+            <span className="text-[9px] font-bold text-[#8a602e]">
               {locale === "es" ? "Vecino" : "Friend"}
             </span>
-            <div className="flex h-10 w-10 items-center justify-center rounded border border-[#d4b680] bg-[#efe1be] text-lg font-black text-[#b58a48]">
+            <div className="flex h-11 w-11 items-center justify-center rounded border border-[#d4b680] bg-[#efe1be] text-xl font-black text-[#b58a48]">
               +
             </div>
-            <span className="text-[7px] font-bold text-[#9a713c]">
+            <span className="text-[8px] font-bold text-[#9a713c]">
               {locale === "es" ? "Libre" : "Open"}
             </span>
           </div>
@@ -223,7 +223,7 @@ export function FriendsDock(props: { controller: GameController | null; onOpenGo
         disabled={clampedOffset >= maxOffset}
         onClick={() => setOffset((o) => Math.min(maxOffset, o + 1))}
         aria-label={locale === "es" ? "Siguientes amigos" : "Next friends"}
-        className="flex h-14 w-5 shrink-0 items-center justify-center rounded-md border border-[#b47b19] bg-gradient-to-b from-[#fef08a] to-[#eab308] text-xs font-black text-[#5c2c06] shadow cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+        className="flex h-16 w-6 shrink-0 items-center justify-center rounded-md border border-[#b47b19] bg-gradient-to-b from-[#fef08a] to-[#eab308] text-sm font-black text-[#5c2c06] shadow cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
       >
         ▶
       </button>

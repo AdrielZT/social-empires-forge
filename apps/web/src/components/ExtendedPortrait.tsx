@@ -116,22 +116,22 @@ export function ExtendedPortrait(props: {
   return (
     <div
       data-testid="extended-portrait"
-      className="relative flex h-[86px] min-w-[430px] max-w-[540px] flex-1 items-center gap-2.5 px-2 py-1 text-[#3a1f07]"
+      className="relative flex h-[96px] min-w-[445px] max-w-[545px] flex-1 items-center gap-2.5 px-2.5 py-1 text-[#3a1f07]"
     >
       {/* Left: Framed Square Portrait + HP Bar Directly Underneath (`image_5.png`) */}
-      <div className="flex w-[68px] shrink-0 flex-col items-center">
-        <div className="relative h-[62px] w-[62px] overflow-hidden rounded-md border-2 border-[#b47b19] bg-white shadow-inner">
+      <div className="flex w-[76px] shrink-0 flex-col items-center">
+        <div className="relative h-[70px] w-[70px] overflow-hidden rounded-md border-2 border-[#b47b19] bg-white shadow-inner">
           <ItemThumb imgName={sel.imgName} alt={sel.name} itemType={sel.type} className="h-full w-full object-contain p-0.5" />
           <button
             type="button"
             onClick={props.onClose}
             title={locale === "es" ? "Volver a Amigos (Esc)" : "Back to Friends (Esc)"}
-            className="sp-btn-red absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black cursor-pointer"
+            className="sp-btn-red absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-black cursor-pointer"
           >
             ✕
           </button>
         </div>
-        <div className="mt-0.5 h-3.5 w-full overflow-hidden rounded-sm border border-[#5c2c06] bg-[#521010] relative">
+        <div className="mt-0.5 h-4 w-full overflow-hidden rounded-sm border border-[#5c2c06] bg-[#521010] relative">
           <div
             className={`h-full transition-all ${
               sel.team === "enemy"
@@ -140,7 +140,7 @@ export function ExtendedPortrait(props: {
             }`}
             style={{ width: `${hpPct}%` }}
           />
-          <span className="absolute inset-0 flex items-center justify-center text-[9px] font-black text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+          <span className="absolute inset-0 flex items-center justify-center text-[10px] font-black text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
             {sel.hp}/{sel.maxHp}
           </span>
         </div>
@@ -149,20 +149,20 @@ export function ExtendedPortrait(props: {
       {/* Middle: Entity Name + Contextual Center Action Area (`image_5.png`) */}
       <div className="flex min-w-0 flex-1 flex-col justify-between h-full py-0.5">
         <div className="flex items-center justify-between gap-1">
-          <h2 className="truncate text-xs font-black text-[#3b1d06]">
+          <h2 className="truncate text-sm font-black text-[#3b1d06]">
             {sel.name}
             {selectedCount > 1 ? ` (×${selectedCount})` : ""}
           </h2>
           {sel.type === "u" && (
-            <div className="flex items-center gap-1.5 text-[10px] font-black text-[#5c300a]">
+            <div className="flex items-center gap-1.5 text-[11px] font-black text-[#5c300a]">
               <span className="flex items-center gap-0.5" title="ATK">
-                <HudIcon name="sword" className="h-3 w-3" /> {sel.attack}
+                <HudIcon name="sword" className="h-3.5 w-3.5" /> {sel.attack}
               </span>
               <span className="flex items-center gap-0.5" title="DEF">
-                <HudIcon name="shield" className="h-3 w-3" /> {sel.defense}
+                <HudIcon name="shield" className="h-3.5 w-3.5" /> {sel.defense}
               </span>
               <span className="flex items-center gap-0.5" title="RNG">
-                <HudIcon name="range" className="h-3 w-3" /> {sel.attackRange}
+                <HudIcon name="range" className="h-3.5 w-3.5" /> {sel.attackRange}
               </span>
             </div>
           )}
@@ -181,10 +181,10 @@ export function ExtendedPortrait(props: {
               <img
                 src={`${assetsBaseUrl()}/ui/externalized/RecuadroInfo/${specialInterior.iconFile}`}
                 alt=""
-                className="h-9 w-auto object-contain drop-shadow group-hover:scale-105 transition-transform"
+                className="h-10 w-auto object-contain drop-shadow group-hover:scale-105 transition-transform"
                 draggable={false}
               />
-              <span className="sp-btn-green rounded-md px-4 py-0.5 text-[11px] font-black tracking-wide uppercase">
+              <span className="sp-btn-green rounded-md px-4 py-0.5 text-xs font-black tracking-wide uppercase">
                 {locale === "es" ? specialInterior.labelEs : specialInterior.labelEn}
               </span>
             </button>
@@ -196,9 +196,9 @@ export function ExtendedPortrait(props: {
               type="button"
               data-testid="btn-collect-building"
               onClick={props.onCollect}
-              className="sp-btn-gold flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black cursor-pointer"
+              className="sp-btn-gold flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-black cursor-pointer"
             >
-              <ResourceIcon type={sel.collectType || "g"} size={18} />
+              <ResourceIcon type={sel.collectType || "g"} size={20} />
               <span>
                 {locale === "es" ? "Recolectar" : "Collect"} +{sel.collectAmount}
               </span>
@@ -207,7 +207,7 @@ export function ExtendedPortrait(props: {
 
           {/* 3. Farm / Work Producer Garrison & Progress */}
           {playMode === "village" && sel.team === "player" && !specialInterior && (isWorkProducer || isFarm) && (
-            <div data-testid="resource-building-panel" className="flex items-center gap-1.5 text-[10px] font-bold">
+            <div data-testid="resource-building-panel" className="flex items-center gap-1.5 text-[11px] font-bold">
               <div className="rounded border border-[#cfa96e] bg-white/80 px-2 py-1">
                 <div className="text-[#4a2204]">
                   {isFarm
@@ -250,24 +250,24 @@ export function ExtendedPortrait(props: {
 
           {/* 4. Barracks / Town Hall Unit Training Row */}
           {playMode === "village" && sel.team === "player" && !specialInterior && trainableUnits.length > 0 && (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               {trainableUnits.slice(0, 4).map((u) => (
                 <button
                   key={u.id}
                   type="button"
                   onClick={() => props.onTrainUnit(u.id)}
                   title={`${u.name} (${u.cost} ${u.costType})`}
-                  className="se-parchment-card flex flex-col items-center rounded-md px-1.5 py-0.5 cursor-pointer"
+                  className="se-parchment-card flex flex-col items-center rounded-md px-2 py-0.5 cursor-pointer"
                 >
-                  <ItemThumb imgName={u.imgName} alt={u.name} itemType="u" className="h-8 w-8 object-contain" />
-                  <span className="flex items-center gap-0.5 text-[9px] font-black text-[#4a2204]">
-                    <ResourceIcon type={u.costType || "g"} size={10} />
+                  <ItemThumb imgName={u.imgName} alt={u.name} itemType="u" className="h-9 w-9 object-contain" />
+                  <span className="flex items-center gap-0.5 text-[10px] font-black text-[#4a2204]">
+                    <ResourceIcon type={u.costType || "g"} size={11} />
                     {u.cost}
                   </span>
                 </button>
               ))}
               {sel.queue.length > 0 && (
-                <span className="rounded bg-amber-200 border border-[#b47b19] px-1.5 py-0.5 text-[9px] font-black text-[#4a2204]">
+                <span className="rounded bg-amber-200 border border-[#b47b19] px-1.5 py-0.5 text-[10px] font-black text-[#4a2204]">
                   ⏳{sel.queue.length}
                 </span>
               )}
@@ -283,7 +283,7 @@ export function ExtendedPortrait(props: {
                     key={st}
                     type="button"
                     onClick={() => props.onChangeStance(st)}
-                    className={`rounded px-1.5 py-0.5 text-[9px] font-black cursor-pointer ${
+                    className={`rounded px-2 py-0.5 text-[10px] font-black cursor-pointer ${
                       sel.stance === st ? "se-icon-btn-active" : "se-icon-btn"
                     }`}
                   >
@@ -297,7 +297,7 @@ export function ExtendedPortrait(props: {
                 <button
                   type="button"
                   onClick={props.onStopUnits}
-                  className="sp-btn-red rounded px-1.5 py-0.5 text-[9px] font-black cursor-pointer"
+                  className="sp-btn-red rounded px-2 py-0.5 text-[10px] font-black cursor-pointer"
                 >
                   {locale === "es" ? "Parar" : "Stop"}
                 </button>
@@ -313,7 +313,7 @@ export function ExtendedPortrait(props: {
                         type="button"
                         disabled={cd > 0}
                         onClick={() => props.onTriggerSpecial(idx)}
-                        className={`rounded px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap ${
+                        className={`rounded px-2 py-0.5 text-[10px] font-black whitespace-nowrap ${
                           cd > 0
                             ? "bg-stone-300 text-stone-600 cursor-not-allowed"
                             : "sp-btn-gold cursor-pointer"
@@ -328,7 +328,7 @@ export function ExtendedPortrait(props: {
                       type="button"
                       disabled={!limitReady}
                       onClick={props.onTriggerLimit}
-                      className={`rounded px-2 py-0.5 text-[9px] font-black whitespace-nowrap ${
+                      className={`rounded px-2 py-0.5 text-[10px] font-black whitespace-nowrap ${
                         limitReady ? "sp-btn-red animate-pulse cursor-pointer" : "bg-sky-200 text-sky-900 border border-sky-400"
                       }`}
                     >
@@ -342,7 +342,7 @@ export function ExtendedPortrait(props: {
 
           {/* 6. Enemy / Natural Resource Hint */}
           {(sel.team === "enemy" || isResourceNode) && (
-            <span className="text-[10px] font-bold text-[#6b3c11] text-center leading-tight">
+            <span className="text-[11px] font-bold text-[#6b3c11] text-center leading-tight">
               {sel.team === "enemy"
                 ? locale === "es"
                   ? "Enemigo — selecciona tropas (Ejército) y haz clic para atacar."
@@ -362,18 +362,18 @@ export function ExtendedPortrait(props: {
             type="button"
             onClick={props.onStartMove}
             title={locale === "es" ? "Mover" : "Move"}
-            className="se-icon-btn flex h-8 w-8 flex-col items-center justify-center rounded-md text-[8px] font-black cursor-pointer"
+            className="se-icon-btn flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
           >
-            <HudIcon name="move" className="h-3.5 w-3.5" />
+            <HudIcon name="move" className="h-4 w-4" />
             <span>{locale === "es" ? "Mover" : "Move"}</span>
           </button>
           <button
             type="button"
             onClick={props.onRotate}
             title={locale === "es" ? "Rotar" : "Rotate"}
-            className="se-icon-btn flex h-8 w-8 flex-col items-center justify-center rounded-md text-[8px] font-black cursor-pointer"
+            className="se-icon-btn flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
           >
-            <HudIcon name="rotate" className="h-3.5 w-3.5" />
+            <HudIcon name="rotate" className="h-4 w-4" />
             <span>{locale === "es" ? "Rotar" : "Turn"}</span>
           </button>
           {upgradeDef ? (
@@ -381,7 +381,7 @@ export function ExtendedPortrait(props: {
               type="button"
               onClick={props.onUpgrade}
               title={`${locale === "es" ? "Mejorar" : "Upgrade"} → ${upgradeDef.name}`}
-              className="sp-btn-green flex h-8 w-8 flex-col items-center justify-center rounded-md text-[8px] font-black cursor-pointer"
+              className="sp-btn-green flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
             >
               <span>⬆</span>
               <span>{locale === "es" ? "Subir" : "Up"}</span>
@@ -391,9 +391,9 @@ export function ExtendedPortrait(props: {
               type="button"
               onClick={props.onStore}
               title={locale === "es" ? "Guardar en Almacén" : "Store in Warehouse"}
-              className="se-icon-btn flex h-8 w-8 flex-col items-center justify-center rounded-md text-[8px] font-black cursor-pointer"
+              className="se-icon-btn flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
             >
-              <HudIcon name="storage" className="h-3.5 w-3.5" />
+              <HudIcon name="storage" className="h-4 w-4" />
               <span>{locale === "es" ? "Almac." : "Store"}</span>
             </button>
           )}
@@ -401,9 +401,9 @@ export function ExtendedPortrait(props: {
             type="button"
             onClick={props.onSell}
             title={locale === "es" ? "Vender" : "Sell"}
-            className="sp-btn-red flex h-8 w-8 flex-col items-center justify-center rounded-md text-[8px] font-black cursor-pointer"
+            className="sp-btn-red flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
           >
-            <HudIcon name="sell" className="h-3.5 w-3.5" />
+            <HudIcon name="sell" className="h-4 w-4" />
             <span>{locale === "es" ? "Vender" : "Sell"}</span>
           </button>
         </div>
