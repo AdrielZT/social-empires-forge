@@ -116,8 +116,8 @@ export function Minimap(props: { controller: GameController | null }) {
   return (
     <canvas
       ref={canvasRef}
-      width={172}
-      height={100}
+      width={188}
+      height={110}
       onPointerDown={(e) => {
         draggingRef.current = true;
         e.currentTarget.setPointerCapture(e.pointerId);

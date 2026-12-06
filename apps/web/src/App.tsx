@@ -159,13 +159,13 @@ export function App() {
           Top-Left Avatar + Star Level Badge + Population + 5 Glossy Resource Bars
           Top-Right Circular Golden "Menú" Button + Clean Settings Dropdown
          ==================================================================== */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-2">
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-4 pt-2.5">
         {/* Top-Left: Avatar Frame + Level Star + Population + Horizontal 5 Resource Bars */}
-        <div className="pointer-events-auto flex items-start gap-2.5">
+        <div className="pointer-events-auto flex items-start gap-3">
           {/* Avatar + Overlapping Golden Star Level Badge + Population Pill Underneath */}
           <div className="flex flex-col items-center">
             <div className="relative">
-              <div className="h-[52px] w-[52px] overflow-hidden rounded-lg border-2 border-[#e4a938] bg-[#4a280d] shadow-lg ring-1 ring-[#2b1506]">
+              <div className="h-[64px] w-[64px] overflow-hidden rounded-xl border-2 border-[#e4a938] bg-[#4a280d] shadow-lg ring-1 ring-[#2b1506]">
                 <img
                   src={`${assetsBaseUrl()}/ui/images_new/thumbrey.jpg`}
                   alt={activeSave?.playerInfo.name ?? t.appTitle}
@@ -177,7 +177,7 @@ export function App() {
               <div
                 data-testid="hud-level-badge"
                 title={`${activeSave?.playerInfo.name ?? t.appTitle} · XP ${resources.xp.toLocaleString()}/${nextLvlXp.toLocaleString()}`}
-                className="absolute -bottom-2 -left-2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#78350f] bg-gradient-to-b from-[#fef08a] via-[#facc15] to-[#ca8a04] text-xs font-black text-[#3a1a03] shadow-md"
+                className="absolute -bottom-2 -left-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#78350f] bg-gradient-to-b from-[#fef08a] via-[#facc15] to-[#ca8a04] text-sm font-black text-[#3a1a03] shadow-md"
               >
                 {resources.level}
               </div>
@@ -186,14 +186,14 @@ export function App() {
             {/* Compact XP Progress Bar */}
             <div
               title={`${resources.xp.toLocaleString()} / ${nextLvlXp.toLocaleString()} XP`}
-              className="mt-2.5 h-1.5 w-[56px] overflow-hidden rounded-full border border-[#d49b2a] bg-[#1e1005]"
+              className="mt-2.5 h-2 w-[66px] overflow-hidden rounded-full border border-[#d49b2a] bg-[#1e1005]"
             >
               <div className="h-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-all" style={{ width: `${xpPct}%` }} />
             </div>
 
             {/* Population Counter Directly Below Avatar (`194/225` in `image.png`) */}
-            <div className="se-resource-bar mt-1 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black text-white">
-              <ResourceIcon type="pop" size={14} />
+            <div className="se-resource-bar mt-1 flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-black text-white">
+              <ResourceIcon type="pop" size={16} />
               <span>
                 {resources.population}/{resources.maxPopulation}
               </span>
@@ -201,12 +201,12 @@ export function App() {
           </div>
 
           {/* 5 Horizontal Glossy Resource Bars (Gold, Wood, Food, Stone, Cash) */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
             <ClassicResourceBar iconType="g" value={resources.coins} title={t.resources.gold} />
             <ClassicResourceBar iconType="w" value={resources.wood} title={t.resources.wood} />
             <ClassicResourceBar iconType="f" value={resources.food} title={t.resources.food} />
             <ClassicResourceBar iconType="s" value={resources.stone} title={t.resources.stone} />
-            <ClassicResourceBar iconType="c" value={resources.cash} title={t.resources.cash} widthClass="w-[82px]" />
+            <ClassicResourceBar iconType="c" value={resources.cash} title={t.resources.cash} widthClass="w-[96px]" />
 
             {/* Subtle Admin Mode Indicator Pill (1-click toggle matching `Apoyar` green pill position in `image.png`) */}
             <button
@@ -225,7 +225,7 @@ export function App() {
                     ? "Admin Mode active. Click to switch to User Mode."
                     : "User Mode active. Click to switch to Admin Mode."
               }
-              className={`rounded-full border-2 px-3 py-0.5 text-[11px] font-black shadow-md transition cursor-pointer ${
+              className={`rounded-full border-2 px-3.5 py-1 text-xs font-black shadow-md transition cursor-pointer ${
                 adminMode
                   ? "border-amber-200 bg-gradient-to-b from-purple-500 to-purple-800 text-white"
                   : "border-emerald-200 bg-gradient-to-b from-emerald-500 to-emerald-700 text-white"
@@ -247,12 +247,12 @@ export function App() {
             }}
             className="flex flex-col items-center cursor-pointer group"
           >
-            <div className="se-ornate-gold-rim flex h-11 w-11 flex-col items-center justify-center gap-1 rounded-full group-hover:brightness-110 transition">
-              <span className="block h-[2.5px] w-5 rounded-full bg-white shadow" />
-              <span className="block h-[2.5px] w-5 rounded-full bg-white shadow" />
-              <span className="block h-[2.5px] w-5 rounded-full bg-white shadow" />
+            <div className="se-ornate-gold-rim flex h-[52px] w-[52px] flex-col items-center justify-center gap-1.5 rounded-full group-hover:brightness-110 transition">
+              <span className="block h-[3px] w-6 rounded-full bg-white shadow" />
+              <span className="block h-[3px] w-6 rounded-full bg-white shadow" />
+              <span className="block h-[3px] w-6 rounded-full bg-white shadow" />
             </div>
-            <span className="mt-0.5 text-[10px] font-black text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+            <span className="mt-0.5 text-xs font-black text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
               {es ? "Menú" : "Menu"}
             </span>
           </button>
@@ -260,14 +260,14 @@ export function App() {
           {/* Compact Telemetry Pill (subtle, matching `260 en línea` badge position in `image.png`) */}
           <div
             data-testid="fps-badge"
-            className="rounded-full border border-[#d49b2a]/70 bg-black/60 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 shadow"
+            className="rounded-full border border-[#d49b2a]/70 bg-black/60 px-3 py-0.5 text-[11px] font-bold text-emerald-300 shadow"
           >
             ● {metrics.fps} FPS · CPU {metrics.cpuTimeMs}ms · {metrics.visibleEntities}/{metrics.totalEntities} · {metrics.loadedAtlases} atl · {metrics.rendererType}
           </div>
 
           {/* Clean Dropdown Menu for Settings (Language, Biome, Audio, Grid) */}
           {menuOpen && (
-            <div className="se-ornate-frame absolute right-0 top-16 z-30 w-60 rounded-2xl p-3 text-xs">
+            <div className="se-ornate-frame absolute right-0 top-20 z-30 w-60 rounded-2xl p-3 text-xs">
               <CornerRivets />
               <div className="mb-2 flex items-center justify-between border-b border-[#cfa045] pb-1.5 font-black text-[#4a2204]">
                 <span>{es ? "Ajustes del Imperio" : "Empire Settings"}</span>
@@ -363,7 +363,7 @@ export function App() {
       {playMode === "visit" && visitingNeighbor && (
         <div
           data-testid="visit-banner"
-          className="se-ornate-frame pointer-events-auto absolute left-1/2 top-16 z-25 -translate-x-1/2 flex items-center gap-3 rounded-2xl px-4 py-1.5 text-xs font-black"
+          className="se-ornate-frame pointer-events-auto absolute left-1/2 top-20 z-25 -translate-x-1/2 flex items-center gap-3 rounded-2xl px-4 py-1.5 text-xs font-black"
         >
           <span className="text-[#4a2204]">
             {es
@@ -390,7 +390,7 @@ export function App() {
 
       {/* Active Mode / Tool Banner */}
       {(placingDef || movingEntityUid !== null || castingMagicId !== null || (playMode === "village" && cursorTool === "bulldoze")) && (
-        <div className="se-ornate-frame pointer-events-auto absolute left-1/2 top-16 z-25 -translate-x-1/2 flex items-center gap-3 rounded-xl px-4 py-1.5 text-xs font-black">
+        <div className="se-ornate-frame pointer-events-auto absolute left-1/2 top-20 z-25 -translate-x-1/2 flex items-center gap-3 rounded-xl px-4 py-1.5 text-xs font-black">
           <span>
             {placingDef
               ? es
@@ -427,7 +427,7 @@ export function App() {
 
       {/* Battle / Quest / Survival / PvP Status Overlay */}
       {battleStatus && (
-        <div className="se-ornate-frame pointer-events-auto absolute left-1/2 top-16 z-20 -translate-x-1/2 flex items-center gap-4 rounded-2xl px-4 py-1.5 text-xs font-black">
+        <div className="se-ornate-frame pointer-events-auto absolute left-1/2 top-20 z-20 -translate-x-1/2 flex items-center gap-4 rounded-2xl px-4 py-1.5 text-xs font-black">
           <span className="flex items-center gap-1.5 text-[#4a2204]">
             <HudIcon name="sword" className="h-4 w-4" />
             {battleStatus.title}
@@ -493,7 +493,7 @@ export function App() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="se-ornate-frame pointer-events-none absolute left-1/2 bottom-36 z-30 -translate-x-1/2 rounded-xl px-4 py-1.5 text-xs font-black text-[#3a1f07]">
+        <div className="se-ornate-frame pointer-events-none absolute left-1/2 bottom-44 z-30 -translate-x-1/2 rounded-xl px-4 py-1.5 text-xs font-black text-[#3a1f07]">
           {toast}
         </div>
       )}
@@ -505,7 +505,7 @@ export function App() {
           - Right: Clean 2x4 Iconic Action Grid (Tools, World, Collections, Build, Army, Goals, Market, Storage)
           - Bottom-Right: Compact Ornate Minimap + Zoom Controls
          ==================================================================== */}
-      <footer className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-center px-3 pb-2">
+      <footer className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-center px-4 pb-2.5">
         {/* Center Unified Bar + Floating Quick-Slots */}
         <div className="flex flex-col items-center gap-1.5">
           {/* Control Groups (`[1]..[9]`) + Magic Quick-Slots Floating Above Bar (`image.png`) */}
@@ -524,7 +524,7 @@ export function App() {
                         ? `Grupo ${num} (${uids.length} tropas) · Doble clic centra`
                         : `Group ${num} (${uids.length} units) · Double-click centers`
                     }
-                    className="se-icon-btn flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-black cursor-pointer"
+                    className="se-icon-btn flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-black cursor-pointer"
                   >
                     <span className="text-[#78350f]">[{num}]</span>
                     <span className="text-emerald-700">×{uids.length}</span>
@@ -552,9 +552,9 @@ export function App() {
                   setActiveModal(activeModal === "systems" ? null : "systems");
                 }}
                 title={es ? "Abrir Objetivos del Reino" : "Open Kingdom Goals"}
-                className="group absolute -top-[58px] left-5 z-20 hidden md:flex flex-col items-center cursor-pointer"
+                className="group absolute -top-[66px] left-5 z-20 hidden md:flex flex-col items-center cursor-pointer"
               >
-                <div className="h-12 w-12 overflow-hidden rounded-full border-2 border-[#facc15] bg-[#4a2204] shadow-lg group-hover:scale-105 transition-transform">
+                <div className="h-14 w-14 overflow-hidden rounded-full border-2 border-[#facc15] bg-[#4a2204] shadow-lg group-hover:scale-105 transition-transform">
                   <img
                     src={`${assetsBaseUrl()}/ui/images_new/thumbrey.jpg`}
                     alt="Rey Arturo"
@@ -562,7 +562,7 @@ export function App() {
                     draggable={false}
                   />
                 </div>
-                <span className="sp-btn-blue -mt-2 rounded-full px-2.5 py-0.5 text-[10px] font-black leading-none">
+                <span className="sp-btn-blue -mt-2 rounded-full px-3 py-0.5 text-[11px] font-black leading-none">
                   {t.hud.goals}
                 </span>
               </button>
@@ -573,13 +573,13 @@ export function App() {
               type="button"
               onClick={() => setDockCollapsed((c) => !c)}
               title={dockCollapsed ? (es ? "Mostrar barra" : "Show dock") : es ? "Minimizar barra" : "Minimize dock"}
-              className="absolute -top-4 left-1.5 z-20 flex h-4 w-7 items-center justify-center rounded-t-md border-x-2 border-t-2 border-[#d49b2a] bg-[#5c300a] text-[9px] font-black text-amber-200 cursor-pointer"
+              className="absolute -top-5 left-1.5 z-20 flex h-5 w-8 items-center justify-center rounded-t-md border-x-2 border-t-2 border-[#d49b2a] bg-[#5c300a] text-[10px] font-black text-amber-200 cursor-pointer"
             >
               {dockCollapsed ? "▲" : "▼"}
             </button>
 
             {!dockCollapsed && (
-              <div className="se-ornate-frame relative flex items-center gap-2 rounded-xl px-2 py-1.5">
+              <div className="se-ornate-frame relative flex items-center gap-2.5 rounded-xl px-2.5 py-2">
                 <CornerRivets />
 
                 {/* LEFT ZONE: Switches between Friends & King strip AND Integrated ExtendedPortrait (`image_5.png`) */}
@@ -626,10 +626,10 @@ export function App() {
                 </div>
 
                 {/* Vertical Golden Divider */}
-                <div className="h-[78px] w-[2px] shrink-0 bg-gradient-to-b from-[#d49b2a] via-[#8c5212] to-[#d49b2a] opacity-70" />
+                <div className="h-[88px] w-[2px] shrink-0 bg-gradient-to-b from-[#d49b2a] via-[#8c5212] to-[#d49b2a] opacity-70" />
 
                 {/* RIGHT ZONE: Classic 2x4 Iconic Illustrated Buttons + Explicit Cursor Tools (`image.png` & `image_5.png`) */}
-                <div className="grid grid-cols-4 gap-x-1.5 gap-y-1 pr-1">
+                <div className="grid grid-cols-4 gap-x-2 gap-y-1.5 pr-1">
                   {/* Cell 1: Cursor Tools Strip (Normal / Area / Sell) */}
                   <div className="flex flex-col items-center justify-center">
                     <div className="flex items-center gap-0.5">
@@ -641,11 +641,11 @@ export function App() {
                           setCursorTool("normal");
                         }}
                         title={es ? "Cursor normal (Esc)" : "Normal cursor (Esc)"}
-                        className={`flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
+                        className={`flex h-8 w-8 items-center justify-center rounded border cursor-pointer ${
                           cursorTool === "normal" ? "se-icon-btn-active" : "se-icon-btn"
                         }`}
                       >
-                        <HudIcon name="cursor" className="h-3.5 w-3.5" />
+                        <HudIcon name="cursor" className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
@@ -655,11 +655,11 @@ export function App() {
                           setCursorTool(cursorTool === "box_select" ? "normal" : "box_select");
                         }}
                         title={es ? "Selección en área" : "Box area select"}
-                        className={`flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
+                        className={`flex h-8 w-8 items-center justify-center rounded border cursor-pointer ${
                           cursorTool === "box_select" ? "se-icon-btn-active" : "se-icon-btn"
                         }`}
                       >
-                        <HudIcon name="boxSelect" className="h-3.5 w-3.5" />
+                        <HudIcon name="boxSelect" className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
@@ -669,14 +669,14 @@ export function App() {
                           setCursorTool(cursorTool === "bulldoze" ? "normal" : "bulldoze");
                         }}
                         title={es ? "Eliminar / Vender" : "Delete / Sell"}
-                        className={`flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
+                        className={`flex h-8 w-8 items-center justify-center rounded border cursor-pointer ${
                           cursorTool === "bulldoze" ? "sp-btn-red" : "se-icon-btn text-red-700"
                         }`}
                       >
-                        <HudIcon name="sell" className="h-3.5 w-3.5" />
+                        <HudIcon name="sell" className="h-4 w-4" />
                       </button>
                     </div>
-                    <span className="mt-0.5 text-[9px] font-black leading-none text-[#4a2204]">
+                    <span className="mt-0.5 text-[10px] font-black leading-none text-[#4a2204]">
                       {es ? "Herramientas" : "Tools"}
                     </span>
                   </div>
@@ -689,7 +689,7 @@ export function App() {
                       clickSfx();
                       setActiveModal(activeModal === "worldMap" ? null : "worldMap");
                     }}
-                    icon={<HudSpriteIcon file="btn_world.webp" className="h-7 w-7 object-contain" fallback={<HudIcon name="map" className="h-6 w-6" />} />}
+                    icon={<HudSpriteIcon file="btn_world.webp" className="h-8 w-8 object-contain" fallback={<HudIcon name="map" className="h-7 w-7" />} />}
                   />
 
                   {/* Cell 3: Colecciones */}
@@ -701,7 +701,7 @@ export function App() {
                       clickSfx();
                       setActiveModal(activeModal === "collections" ? null : "collections");
                     }}
-                    icon={<ResourceIcon type="xp" size={26} />}
+                    icon={<ResourceIcon type="xp" size={28} />}
                   />
 
                   {/* Cell 4: Construir (Shop — red/white market stall!) */}
@@ -713,7 +713,7 @@ export function App() {
                       clickSfx();
                       setActiveModal(activeModal === "shop" ? null : "shop");
                     }}
-                    icon={<HudSpriteIcon file="btn_store.webp" className="h-7 w-auto object-contain" fallback={<HudIcon name="shop" className="h-6 w-6" />} />}
+                    icon={<HudSpriteIcon file="btn_store.webp" className="h-8 w-auto object-contain" fallback={<HudIcon name="shop" className="h-7 w-7" />} />}
                   />
 
                   {/* Cell 5: Ejército */}
@@ -725,7 +725,7 @@ export function App() {
                       clickSfx();
                       controllerRef.current?.selectAllPlayerArmy();
                     }}
-                    icon={<HudIcon name="army" className="h-6 w-6 text-[#5c300a]" />}
+                    icon={<HudIcon name="army" className="h-7 w-7 text-[#5c300a]" />}
                   />
 
                   {/* Cell 6: Objetivos */}
@@ -737,7 +737,7 @@ export function App() {
                       setSystemsTab("goals");
                       setActiveModal(activeModal === "systems" ? null : "systems");
                     }}
-                    icon={<HudIcon name="goals" className="h-6 w-6 text-emerald-700" />}
+                    icon={<HudIcon name="goals" className="h-7 w-7 text-emerald-700" />}
                   />
 
                   {/* Cell 7: Mercado */}
@@ -749,7 +749,7 @@ export function App() {
                       setSystemsTab("market");
                       setActiveModal("systems");
                     }}
-                    icon={<HudIcon name="market" className="h-6 w-6 text-[#92400e] drop-shadow-[0_1px_0_rgba(255,255,255,0.6)]" />}
+                    icon={<HudIcon name="market" className="h-7 w-7 text-[#92400e] drop-shadow-[0_1px_0_rgba(255,255,255,0.6)]" />}
                   />
 
                   {/* Cell 8: Almacén / Regalos */}
@@ -761,7 +761,7 @@ export function App() {
                       setSystemsTab("storage");
                       setActiveModal("systems");
                     }}
-                    icon={<HudSpriteIcon file="btn_gift.webp" className="h-7 w-7 object-contain" fallback={<HudIcon name="storage" className="h-6 w-6" />} />}
+                    icon={<HudSpriteIcon file="btn_gift.webp" className="h-8 w-8 object-contain" fallback={<HudIcon name="storage" className="h-7 w-7" />} />}
                   />
                 </div>
               </div>
@@ -770,9 +770,9 @@ export function App() {
         </div>
 
         {/* Bottom-Right Corner: Compact Minimap + Zoom Controls */}
-        <div className="pointer-events-auto absolute bottom-2 right-2.5 hidden lg:flex flex-col items-end gap-1">
+        <div className="pointer-events-auto absolute bottom-2.5 right-3 hidden lg:flex flex-col items-end gap-1">
           <Minimap controller={controllerRef.current} />
-          <div className="se-ornate-frame flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[10px] font-black">
+          <div className="se-ornate-frame flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-black">
             {hoveredTile && (
               <span className="mr-1 text-[#5c300a]">
                 ({hoveredTile.tx},{hoveredTile.ty})
@@ -787,7 +787,7 @@ export function App() {
                   (controllerRef.current.renderer.camera.viewportH || 720) * 0.5
                 )
               }
-              className="se-icon-btn h-5 w-5 rounded font-black cursor-pointer"
+              className="se-icon-btn h-6 w-6 rounded text-xs font-black cursor-pointer"
             >
               +
             </button>
@@ -800,7 +800,7 @@ export function App() {
                   (controllerRef.current.renderer.camera.viewportH || 720) * 0.5
                 )
               }
-              className="se-icon-btn h-5 w-5 rounded font-black cursor-pointer"
+              className="se-icon-btn h-6 w-6 rounded text-xs font-black cursor-pointer"
             >
               −
             </button>
@@ -811,9 +811,9 @@ export function App() {
                 clickSfx();
                 controllerRef.current?.centerOnHome();
               }}
-              className="sp-btn-gold flex h-5 items-center justify-center rounded px-1 font-black cursor-pointer"
+              className="sp-btn-gold flex h-6 items-center justify-center rounded px-1.5 font-black cursor-pointer"
             >
-              <HudIcon name="center" className="h-3 w-3" />
+              <HudIcon name="center" className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -913,10 +913,10 @@ function ClassicResourceBar(props: {
   return (
     <div
       title={props.title}
-      className={`se-resource-bar relative flex h-[26px] ${props.widthClass ?? "w-[98px]"} items-center justify-end rounded-md pr-2 pl-6 text-xs font-black text-white`}
+      className={`se-resource-bar relative flex h-[32px] ${props.widthClass ?? "w-[116px]"} items-center justify-end rounded-md pr-2.5 pl-7 text-sm font-black text-white`}
     >
       <div className="pointer-events-none absolute -left-2.5 top-1/2 -translate-y-1/2">
-        <ResourceIcon type={props.iconType} size={26} />
+        <ResourceIcon type={props.iconType} size={30} />
       </div>
       <span className="truncate tracking-tight drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
         {Math.floor(props.value).toLocaleString()}
@@ -941,12 +941,12 @@ function DockIconButton(props: {
       data-testid={props.testId}
       disabled={props.disabled}
       onClick={props.onClick}
-      className="group flex flex-col items-center justify-center rounded-lg px-1 py-0.5 hover:bg-amber-300/35 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+      className="group flex flex-col items-center justify-center rounded-lg px-1.5 py-1 hover:bg-amber-300/35 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
     >
-      <div className="flex h-7 w-9 items-center justify-center group-hover:scale-110 transition-transform">
+      <div className="flex h-8 w-10 items-center justify-center group-hover:scale-110 transition-transform">
         {props.icon}
       </div>
-      <span className="mt-0.5 text-[9px] font-black leading-none text-[#4a2204] whitespace-nowrap">
+      <span className="mt-0.5 text-[10px] font-black leading-none text-[#4a2204] whitespace-nowrap">
         {props.label}
       </span>
     </button>

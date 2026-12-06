@@ -100,7 +100,7 @@ export function MagicBar(props: { onBuyMana: (useCash: boolean) => void }) {
       )}
 
       {/* Compact Square Quick-Slots Floating Above Bottom Bar (1:1 with `image.png`) */}
-      <div className="flex items-center gap-1 rounded-lg border-2 border-[#d49b2a] bg-[#3b2009]/90 p-1 shadow-lg">
+      <div className="flex items-center gap-1.5 rounded-lg border-2 border-[#d49b2a] bg-[#3b2009]/90 p-1.5 shadow-lg">
         {quickSpells.map((m) => {
           const name = locale === "es" ? localizationEs[`MAGIC_${m.id}_NAME`] ?? m.name : m.name;
           const active = castingMagicId === m.id;
@@ -112,7 +112,7 @@ export function MagicBar(props: { onBuyMana: (useCash: boolean) => void }) {
               disabled={!canCast}
               onClick={() => canCast && setCastingMagicId(active ? null : m.id)}
               title={`${name} (${m.mana} ${locale === "es" ? "Maná" : "Mana"})`}
-              className={`relative flex h-9 w-9 items-center justify-center rounded border transition ${
+              className={`relative flex h-10 w-10 items-center justify-center rounded border transition ${
                 active
                   ? "border-yellow-300 bg-sky-600 ring-2 ring-yellow-300 cursor-pointer"
                   : canCast
@@ -120,8 +120,8 @@ export function MagicBar(props: { onBuyMana: (useCash: boolean) => void }) {
                     : "border-[#876b3b] bg-[#d4c49e]/60 opacity-55 cursor-not-allowed"
               }`}
             >
-              <SpellSvgIcon magicId={m.id} className="h-7 w-7" />
-              <span className="absolute -bottom-0.5 right-0 rounded bg-[#1e3a8a]/90 px-1 text-[8px] font-black text-sky-100">
+              <SpellSvgIcon magicId={m.id} className="h-8 w-8" />
+              <span className="absolute -bottom-0.5 right-0 rounded bg-[#1e3a8a]/90 px-1 text-[9px] font-black text-sky-100">
                 {m.mana}
               </span>
             </button>
@@ -132,11 +132,11 @@ export function MagicBar(props: { onBuyMana: (useCash: boolean) => void }) {
           type="button"
           onClick={() => setExpanded((v) => !v)}
           title={locale === "es" ? "Abrir Libro de 15 Magias" : "Open 15-Spell Book"}
-          className="flex h-9 items-center gap-1 rounded border border-[#e4b34a] bg-gradient-to-b from-[#38bdf8] to-[#1d4ed8] px-2 text-[10px] font-black text-white shadow hover:brightness-110 cursor-pointer"
+          className="flex h-10 items-center gap-1 rounded border border-[#e4b34a] bg-gradient-to-b from-[#38bdf8] to-[#1d4ed8] px-2.5 text-xs font-black text-white shadow hover:brightness-110 cursor-pointer"
         >
-          <ResourceIcon type="mana" size={13} />
+          <ResourceIcon type="mana" size={15} />
           <span>{mana}</span>
-          <span className="text-[9px] opacity-90">{expanded ? "▼" : "▲"}</span>
+          <span className="text-[10px] opacity-90">{expanded ? "▼" : "▲"}</span>
         </button>
       </div>
     </div>
