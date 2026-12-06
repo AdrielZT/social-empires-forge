@@ -47,6 +47,7 @@ import {
   type LevelUpNotice,
   type SelectedEntitySummary
 } from "../store/gameStore.js";
+import { resolveSpecialBuildingInterior } from "./specialBuildingInteriors.js";
 
 const WILD_NEUTRAL_SUBCATS = new Set([74, 75, 125, 126, 127, 128, 811]);
 const ALL_BIOME_SKINS: TerrainSkin[] = [
@@ -59,7 +60,6 @@ const ALL_BIOME_SKINS: TerrainSkin[] = [
   "terrenoselva",
   "islandbigboss3"
 ];
-const SPECIAL_INTERIOR_IDS = new Set([23, 188, 189, 224, 239, 299, 416, 486, 1233, 1255, 1284, 1345, 1346, 1394, 1463, 1529]);
 
 function isWorkableOrHarvestableTarget(subcat: number, itemId: number): boolean {
   return isNaturalResourceSubcat(subcat) || isEnterableWorkBuildingSubcat(subcat) || COLLECT_VARIABLE_IDS.has(itemId);
@@ -971,50 +971,34 @@ export class GameController {
   }
 
   openSpecialBuildingInterior(itemId: number, subcat: number, tx: number, ty: number): boolean {
+    const spec = resolveSpecialBuildingInterior(itemId, subcat);
+    if (!spec) return false;
+
     const store = useGameStore.getState();
     const def = store.itemsById.get(itemId);
     const name = def?.name ?? `Building #${itemId}`;
-    if (itemId === 1233) {
-      store.setActiveNestModal({ kind: "dragon", tx, ty });
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
+
+    switch (spec.target.kind) {
+      case "nest":
+        store.setActiveNestModal({ kind: spec.target.nestKind, tx, ty });
+        break;
+      case "systems":
+        store.setSystemsTab(spec.target.tab);
+        store.setActiveModal("systems");
+        break;
+      case "worldMap":
+        store.setActiveModal("worldMap");
+        break;
+      case "collections":
+        store.setActiveModal("collections");
+        break;
+      case "specialModal":
+        store.setSpecialInteriorTarget({ itemId, subcatFunctional: subcat, tx, ty, name });
+        break;
     }
-    if (itemId === 1255) {
-      store.setActiveNestModal({ kind: "monster", tx, ty });
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    if (subcat === 132 || itemId === 23 || itemId === 188 || itemId === 189) {
-      store.setSystemsTab("market");
-      store.setActiveModal("systems");
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    if (itemId === 486 || itemId === 239) {
-      store.setSystemsTab("graveyard");
-      store.setActiveModal("systems");
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    if (itemId === 1284) {
-      store.setSystemsTab("storage");
-      store.setActiveModal("systems");
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    // Harbor (224/343), Zeppelin (299/344), Survival Arena (1283) -> World Map / Expeditions
-    if (itemId === 224 || itemId === 343 || itemId === 299 || itemId === 344 || itemId === 1283) {
-      store.setActiveModal("worldMap");
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    // Generalized special interactive interior for Soul Mixer (1529), Supreme Bahamut Temple (1394), and ALL subcat=139 buildings
-    if (itemId === 1529 || itemId === 1394 || subcat === 139 || SPECIAL_INTERIOR_IDS.has(itemId)) {
-      store.setSpecialInteriorTarget({ itemId, subcatFunctional: subcat, tx, ty, name });
-      void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
-      return true;
-    }
-    return false;
+
+    void this.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
+    return true;
   }
 
   async soulMixerMix(unitId1: number, unitId2: number, resultUnitId: number): Promise<void> {
