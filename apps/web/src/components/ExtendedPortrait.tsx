@@ -9,6 +9,7 @@ import {
 } from "@sef/engine-sim";
 import { assetsBaseUrl } from "../api/paths.js";
 import { useGameStore } from "../store/gameStore.js";
+import { resolveSpecialBuildingInterior } from "../engine/specialBuildingInteriors.js";
 import { ItemThumb } from "./ItemThumb.js";
 import { HudIcon, ResourceIcon } from "./GameIcons.js";
 
@@ -23,33 +24,6 @@ const TRAINABLE_BY_SUBCAT: Record<number, number[]> = {
 
 const RESOURCE_NODE_SUBCATS = new Set([2, 3, 4, 125, 126, 127]);
 const SPECIAL_HOTKEYS = ["Q", "E", "R", "F"];
-
-interface SpecialInteriorConfig {
-  labelEs: string;
-  labelEn: string;
-  iconFile: string;
-}
-
-function getSpecialInteriorConfig(itemId: number, subcat: number): SpecialInteriorConfig | null {
-  if (itemId === 1233) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "dragonnest.png" };
-  if (itemId === 1255) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "dragonnest.png" };
-  if (subcat === 132 || itemId === 23 || itemId === 188 || itemId === 189) {
-    return { labelEs: "MERCADO", labelEn: "MARKET", iconFile: "market.png" };
-  }
-  if (itemId === 486 || itemId === 239) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "graveyard.png" };
-  if (itemId === 1284) return { labelEs: "ALMACÉN", labelEn: "STORAGE", iconFile: "warehouse.png" };
-  if (itemId === 416) return { labelEs: "MAGIA", labelEn: "MAGIC", iconFile: "magic.png" };
-  if (itemId === 1529) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "soulmixer.png" };
-  if (itemId === 1463) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "timemachine.png" };
-  if (itemId === 1394) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "dragonnest.png" };
-  if (itemId === 373) return { labelEs: "CLIMA", labelEn: "WEATHER", iconFile: "weather.png" };
-  if (itemId === 266 || itemId === 352) return { labelEs: "MERCADO", labelEn: "MARKET", iconFile: "market.png" };
-  if (itemId === 224 || itemId === 343) return { labelEs: "PUERTO", labelEn: "HARBOR", iconFile: "harbour.png" };
-  if (itemId === 299 || itemId === 344) return { labelEs: "ZEPELÍN", labelEn: "ZEPPELIN", iconFile: "zeppelin.png" };
-  if (itemId === 1345 || itemId === 1346) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "dragonnest.png" };
-  if (subcat === 139) return { labelEs: "ENTRAR", labelEn: "ENTER", iconFile: "allies.png" };
-  return null;
-}
 
 function formatSecTimer(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
@@ -132,7 +106,7 @@ export function ExtendedPortrait(props: {
     (def.subcatFunctional === SUBCAT_BUILDING_MINE ||
       def.subcatFunctional === SUBCAT_BUILDING_MILL ||
       COLLECT_VARIABLE_IDS.has(def.id));
-  const specialInterior = def.type === "b" ? getSpecialInteriorConfig(def.id, def.subcatFunctional) : null;
+  const specialInterior = def.type === "b" ? resolveSpecialBuildingInterior(def.id, def.subcatFunctional) : null;
 
   const hpPct = Math.max(0, Math.min(100, (sel.hp / Math.max(1, sel.maxHp)) * 100));
   const limitPct = sel.limitMax > 0 ? Math.min(100, Math.round((sel.limitGauge / sel.limitMax) * 100)) : 0;
@@ -232,7 +206,7 @@ export function ExtendedPortrait(props: {
           )}
 
           {/* 3. Farm / Work Producer Garrison & Progress */}
-          {playMode === "village" && sel.team === "player" && (isWorkProducer || isFarm) && (
+          {playMode === "village" && sel.team === "player" && !specialInterior && (isWorkProducer || isFarm) && (
             <div data-testid="resource-building-panel" className="flex items-center gap-1.5 text-[10px] font-bold">
               <div className="rounded border border-[#cfa96e] bg-white/80 px-2 py-1">
                 <div className="text-[#4a2204]">
