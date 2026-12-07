@@ -133,6 +133,107 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
     return reply.type("image/png").send(EMPTY_PNG);
   });
 
+  const THUMB_EXT_ORDER = ["jpg", "png", "jpeg", "webp"] as const;
+
+  const buildThumbsIndexFromDisk = (rootAssetsDir: string) => {
+    let version = "1.4.07";
+    const manifestJson = readJsonSafe<{ version?: unknown }>(path.join(rootAssetsDir, "manifest.json"));
+    if (manifestJson && typeof manifestJson.version === "string" && manifestJson.version.length > 0) {
+      version = manifestJson.version;
+    }
+
+    const thumbsDir = path.join(rootAssetsDir, "ui", "thumbs");
+    const spritesDir = path.join(rootAssetsDir, "sprites");
+    const thumbExtByStem = new Map<string, string>();
+
+    if (fs.existsSync(thumbsDir)) {
+      for (const fn of fs.readdirSync(thumbsDir).sort()) {
+        const dot = fn.lastIndexOf(".");
+        if (dot <= 0) continue;
+        const stem = fn.slice(0, dot);
+        const ext = fn.slice(dot + 1).toLowerCase();
+        const nextRank = THUMB_EXT_ORDER.indexOf(ext as (typeof THUMB_EXT_ORDER)[number]);
+        if (nextRank < 0) continue;
+
+        const existingExt = thumbExtByStem.get(stem);
+        if (!existingExt) {
+          thumbExtByStem.set(stem, ext);
+        } else {
+          const prevRank = THUMB_EXT_ORDER.indexOf(existingExt as (typeof THUMB_EXT_ORDER)[number]);
+          if (nextRank < prevRank) {
+            thumbExtByStem.set(stem, ext);
+          }
+        }
+      }
+    }
+
+    const grouped = new Map<string, string[]>();
+    for (const [stem, ext] of thumbExtByStem) {
+      const list = grouped.get(ext) ?? [];
+      list.push(stem);
+      grouped.set(ext, list);
+    }
+
+    const thumbs: Record<string, string[]> = {};
+    for (const ext of Array.from(grouped.keys()).sort()) {
+      const list = grouped.get(ext);
+      if (list && list.length > 0) {
+        thumbs[ext] = list.sort();
+      }
+    }
+
+    const spriteFallbackSet = new Set<string>();
+    if (fs.existsSync(spritesDir)) {
+      for (const fn of fs.readdirSync(spritesDir).sort()) {
+        if (!fn.endsWith(".atlas.json")) continue;
+        const id = fn.replace(/\.atlas\.json$/, "");
+        if (thumbExtByStem.has(id)) continue;
+
+        const defaultWebp = path.join(spritesDir, `${id}.webp`);
+        let hasValidImage = false;
+        try {
+          if (fs.existsSync(defaultWebp) && fs.statSync(defaultWebp).size > 0) {
+            hasValidImage = true;
+          } else {
+            const parsed = JSON.parse(fs.readFileSync(path.join(spritesDir, fn), "utf-8")) as { atlasImage?: unknown };
+            if (typeof parsed.atlasImage === "string" && parsed.atlasImage.length > 0) {
+              const imgPath = path.join(rootAssetsDir, parsed.atlasImage);
+              if (fs.existsSync(imgPath) && fs.statSync(imgPath).size > 0) {
+                hasValidImage = true;
+              }
+            }
+          }
+        } catch {
+          hasValidImage = false;
+        }
+
+        if (hasValidImage) {
+          spriteFallbackSet.add(id);
+        }
+      }
+    }
+
+    return {
+      version,
+      thumbs,
+      spriteFallbacks: Array.from(spriteFallbackSet).sort()
+    };
+  };
+
+  let cachedThumbsIndex: ReturnType<typeof buildThumbsIndexFromDisk> | null = null;
+  app.get("/assets/thumbs-index.json", async (_req, reply) => {
+    const diskPath = path.join(assetsDir, "thumbs-index.json");
+    if (fs.existsSync(diskPath)) {
+      const diskData = readJsonSafe(diskPath);
+      if (diskData) return diskData;
+    }
+    if (fs.existsSync(assetsDir)) {
+      cachedThumbsIndex ??= buildThumbsIndexFromDisk(assetsDir);
+      return cachedThumbsIndex;
+    }
+    return reply.code(404).send({ error: "thumbs-index.json not available" });
+  });
+
   if (fs.existsSync(assetsDir)) {
     await app.register(fastifyStatic, {
       root: assetsDir,
