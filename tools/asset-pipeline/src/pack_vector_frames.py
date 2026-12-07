@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from PIL import Image
-from extract_sprites import shelf_pack
+from extract_sprites import DEFAULT_MAX_ATLAS_DIM, deduplicate_named_images, save_atlas_webp, shelf_pack
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 VEC_TMP = REPO_ROOT / ".cache" / "vector-frames"
@@ -89,10 +89,13 @@ def main() -> None:
                 continue
         if not imgs:
             continue
-        atlas, rects, scale = shelf_pack(imgs, padding=2, max_dim=2048)
+        unique_imgs, key_alias = deduplicate_named_images(imgs)
+        for anim in animations.values():
+            anim["frames"] = [key_alias[k] for k in anim["frames"]]  # type: ignore[index]
+        atlas, rects, scale = shelf_pack(unique_imgs, padding=2, max_dim=DEFAULT_MAX_ATLAS_DIM)
         webp_name = f"{sprite_id}.webp"
         json_name = f"{sprite_id}.atlas.json"
-        atlas.save(SPRITES_OUT / webp_name, "WEBP", quality=85, method=0)
+        save_atlas_webp(atlas, SPRITES_OUT / webp_name)
         frames_meta = {
             k: {
                 "x": x,
@@ -110,7 +113,7 @@ def main() -> None:
             "atlasImage": f"sprites/{webp_name}",
             "atlasWidth": atlas.width,
             "atlasHeight": atlas.height,
-            "rootFrames": len(imgs),
+            "rootFrames": len(animations),
             "packScale": round(scale, 4),
             "frames": frames_meta,
             "animations": animations,

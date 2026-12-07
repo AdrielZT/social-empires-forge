@@ -319,6 +319,49 @@ def parse_sprite_timeline(td: bytes) -> tuple[int, int, list[list[tuple[int, int
     return cid, max(1, fcnt), frames
 
 
+DEFAULT_MAX_ATLAS_DIM = 4096
+DEFAULT_SOFT_TIERS: tuple[tuple[int, float], ...] = ((2048, 0.50), (3072, 0.42))
+
+
+def save_atlas_webp(atlas_img: Image.Image, out_path: Path, is_terrain: bool = False) -> None:
+    max_side = max(atlas_img.width, atlas_img.height)
+    if is_terrain:
+        atlas_img.save(out_path, "WEBP", quality=82, alpha_quality=80, method=2)
+    elif max_side <= 2048:
+        atlas_img.save(out_path, "WEBP", quality=78, alpha_quality=70, method=0)
+    elif max_side <= 3072:
+        atlas_img.save(out_path, "WEBP", quality=72, alpha_quality=60, method=0)
+    else:
+        atlas_img.save(out_path, "WEBP", quality=66, alpha_quality=52, method=0)
+
+
+def is_terrain_sprite(sprite_id: str) -> bool:
+    return sprite_id.startswith("terreno") or sprite_id == "islandbigboss3"
+
+
+def image_content_hash(im: Image.Image) -> str:
+    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
+    return hashlib.md5(f"{rgba.width}x{rgba.height}:".encode("ascii") + rgba.tobytes()).hexdigest()
+
+
+def deduplicate_named_images(
+    items: list[tuple[str, Image.Image]],
+) -> tuple[list[tuple[str, Image.Image]], dict[str, str]]:
+    seen: dict[str, str] = {}
+    unique_items: list[tuple[str, Image.Image]] = []
+    alias_map: dict[str, str] = {}
+    for key, im in items:
+        h = image_content_hash(im)
+        canonical = seen.get(h)
+        if canonical is not None:
+            alias_map[key] = canonical
+        else:
+            seen[h] = key
+            alias_map[key] = key
+            unique_items.append((key, im))
+    return unique_items, alias_map
+
+
 def trim_rgba(im: Image.Image) -> tuple[Image.Image, int, int]:
     bbox = im.getbbox()
     if not bbox:
@@ -328,17 +371,14 @@ def trim_rgba(im: Image.Image) -> tuple[Image.Image, int, int]:
     return im.crop(bbox), bbox[0], bbox[1]
 
 
-def shelf_pack(
-    items: list[tuple[str, Image.Image]], padding: int = 2, max_dim: int = 2048
+def _pack_to_limit(
+    items: list[tuple[str, Image.Image]], padding: int, max_dim: int
 ) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]], float]:
-    if not items:
-        return Image.new("RGBA", (4, 4), (0, 0, 0, 0)), {}, 1.0
-
     raw_area = sum((im.width + padding) * (im.height + padding) for _, im in items)
     max_single = max(max(im.width, im.height) + padding * 2 for _, im in items)
     scale = 1.0
-    if raw_area > max_dim * max_dim * 0.72:
-        scale = min(scale, math.sqrt((max_dim * max_dim * 0.68) / max(1, raw_area)))
+    if raw_area > max_dim * max_dim:
+        scale = min(scale, math.sqrt((max_dim * max_dim * 0.82) / max(1, raw_area)))
     if max_single > max_dim:
         scale = min(scale, (max_dim - padding * 2) / max_single)
 
@@ -351,7 +391,7 @@ def shelf_pack(
             items
             if scale >= 0.995
             else [
-                (k, im.resize((max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))), Image.Resampling.BILINEAR))
+                (k, im.resize((max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))), Image.Resampling.LANCZOS))
                 for k, im in items
             ]
         )
@@ -361,39 +401,41 @@ def shelf_pack(
         target_w = max(max_w, min(max_dim, int(math.ceil(math.sqrt(total_area * 1.18)))))
         target_w = min(max_dim, ((target_w + 3) // 4) * 4)
 
-        placements = {}
-        cur_x = padding
-        cur_y = padding
-        row_h = 0
-        used_w = 0
+        try_widths = [target_w, max_dim] if target_w < max_dim else [target_w]
+        for tw in try_widths:
+            placements = {}
+            cur_x = padding
+            cur_y = padding
+            row_h = 0
+            used_w = 0
 
-        for key, im in ordered:
-            if cur_x + im.width + padding > target_w and cur_x > padding:
-                cur_x = padding
-                cur_y += row_h + padding
-                row_h = 0
-            placements[key] = (cur_x, cur_y, im.width, im.height)
-            used_w = max(used_w, cur_x + im.width + padding)
-            row_h = max(row_h, im.height)
-            cur_x += im.width + padding
-
-        used_h = cur_y + row_h + padding
-        atlas_w = max(4, ((used_w + 3) // 4) * 4)
-        atlas_h = max(4, ((used_h + 3) // 4) * 4)
-
-        if atlas_w <= max_dim and atlas_h <= max_dim:
-            atlas = Image.new("RGBA", (atlas_w, atlas_h), (0, 0, 0, 0))
             for key, im in ordered:
-                x, y, _, _ = placements[key]
-                atlas.paste(im, (x, y))
-            return atlas, placements, scale
+                if cur_x + im.width + padding > tw and cur_x > padding:
+                    cur_x = padding
+                    cur_y += row_h + padding
+                    row_h = 0
+                placements[key] = (cur_x, cur_y, im.width, im.height)
+                used_w = max(used_w, cur_x + im.width + padding)
+                row_h = max(row_h, im.height)
+                cur_x += im.width + padding
 
-        shrink = min(0.82, math.sqrt((max_dim * max_dim * 0.72) / max(1, atlas_w * atlas_h)))
+            used_h = cur_y + row_h + padding
+            atlas_w = max(4, ((used_w + 3) // 4) * 4)
+            atlas_h = max(4, ((used_h + 3) // 4) * 4)
+
+            if atlas_w <= max_dim and atlas_h <= max_dim:
+                atlas = Image.new("RGBA", (atlas_w, atlas_h), (0, 0, 0, 0))
+                for key, im in ordered:
+                    x, y, _, _ = placements[key]
+                    atlas.paste(im, (x, y))
+                return atlas, placements, 1.0 if scale >= 0.995 else scale
+
+        shrink = min(0.88, math.sqrt((max_dim * max_dim * 0.78) / max(1, atlas_w * atlas_h)))
         scale *= max(0.3, shrink)
 
     final_scale = scale * min(0.9, (max_dim - padding * 2) / max(atlas_w, atlas_h, 1))
     scaled_items = [
-        (k, im.resize((max(1, int(round(im.width * final_scale))), max(1, int(round(im.height * final_scale)))), Image.Resampling.BILINEAR))
+        (k, im.resize((max(1, int(round(im.width * final_scale))), max(1, int(round(im.height * final_scale)))), Image.Resampling.LANCZOS))
         for k, im in items
     ]
     ordered = sorted(scaled_items, key=lambda kv: (-kv[1].height, -kv[1].width))
@@ -425,6 +467,34 @@ def shelf_pack(
                 atlas.paste(patch, (x, y))
                 placements[key] = (x, y, cw, ch)
     return atlas, placements, final_scale
+
+
+def shelf_pack(
+    items: list[tuple[str, Image.Image]],
+    padding: int = 2,
+    max_dim: int = DEFAULT_MAX_ATLAS_DIM,
+    soft_tiers: tuple[tuple[int, float], ...] = DEFAULT_SOFT_TIERS,
+) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]], float]:
+    if not items:
+        return Image.new("RGBA", (4, 4), (0, 0, 0, 0)), {}, 1.0
+
+    raw_area = sum((im.width + padding) * (im.height + padding) for _, im in items)
+    max_single = max(max(im.width, im.height) + padding * 2 for _, im in items)
+
+    for tier_dim, min_scale in soft_tiers:
+        if tier_dim >= max_dim:
+            continue
+        est_scale = 1.0
+        if raw_area > tier_dim * tier_dim:
+            est_scale = min(est_scale, math.sqrt((tier_dim * tier_dim * 0.78) / max(1, raw_area)))
+        if max_single > tier_dim:
+            est_scale = min(est_scale, (tier_dim - padding * 2) / max_single)
+        if est_scale >= min_scale:
+            atlas, rects, scale = _pack_to_limit(items, padding, tier_dim)
+            if scale >= min_scale:
+                return atlas, rects, scale
+
+    return _pack_to_limit(items, padding, max_dim)
 
 
 def max_timeline_len(
@@ -530,10 +600,10 @@ def try_thumb_fallback(sprite_id: str, out_dir: Path) -> dict[str, Any] | None:
             im = Image.open(cand).convert("RGBA")
             im = strip_white_bg_flood(im)
             trimmed, _, _ = trim_rgba(im)
-            atlas_img, rects, pack_scale = shelf_pack([("thumb_1", trimmed)], padding=2, max_dim=2048)
+            atlas_img, rects, pack_scale = shelf_pack([("thumb_1", trimmed)], padding=2, max_dim=DEFAULT_MAX_ATLAS_DIM)
             webp_name = f"{sprite_id}.webp"
             json_name = f"{sprite_id}.atlas.json"
-            atlas_img.save(out_dir / webp_name, "WEBP", quality=85, method=0)
+            save_atlas_webp(atlas_img, out_dir / webp_name, is_terrain=False)
             x, y, w, h = rects["thumb_1"]
             meta = {
                 "id": sprite_id,
@@ -632,7 +702,7 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
         return {
             "id": sprite_id,
             "status": "ok",
-            "sourceType": "terrain" if sprite_id.startswith("terreno") or sprite_id == "islandbigboss3" else "bitmap",
+            "sourceType": "terrain" if is_terrain_sprite(sprite_id) else "bitmap",
             "bytes": webp_path.stat().st_size,
         }
 
@@ -731,7 +801,7 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
         frame_refs: dict[str, tuple[str, float, float]] = {}
         animations: dict[str, dict[str, Any]] = {}
         root_frame_count = 1
-        is_terrain = sprite_id.startswith("terreno") or sprite_id == "islandbigboss3"
+        is_terrain = is_terrain_sprite(sprite_id)
 
         if main_cid is not None and main_cid in sprites:
             _root_fcnt, root_frames = sprites[main_cid]
@@ -750,7 +820,12 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                     probe_leaves.extend(render_leaf_instances(ch, cmat, shapes, sprites, bitmaps, 0))
                 is_multipart = len(probe_leaves) > 1
                 # Keep full frames for single-bitmap animations; uniformly stride-sample huge multi-part boss rigs
-                max_mp_keys = 6 if root_frame_count > 30 else 12
+                if root_frame_count > 30:
+                    max_mp_keys = 5 if r_idx < 20 else 3
+                elif root_frame_count > 4:
+                    max_mp_keys = 8
+                else:
+                    max_mp_keys = 12
                 mp_stride = max(1, math.ceil(anim_len / max_mp_keys)) if is_multipart and anim_len > max_mp_keys else 1
                 last_comp_fkey: str | None = None
 
@@ -793,11 +868,23 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                             mat_sig = f"{round(ta,3)},{round(td,3)},{round(tb,3)},{round(tc,3)},{round(ttx - ox,1)},{round(tty - oy,1)}:{rw}x{rh}"
                             pix_key = f"pa{bid}_{hashlib.md5(mat_sig.encode('utf-8')).hexdigest()[:8]}"
                         if pix_key not in pixel_pool:
-                            im, _, _ = rasterize_leaf(src_im, total_mat, wx0, wy0, wx1, wy1)
-                            if is_terrain:
-                                pixel_pool[pix_key] = (im, 0, 0)
+                            if (
+                                is_terrain
+                                and src_im.size == (2160, 1080)
+                                and abs(tb) < 1e-4
+                                and abs(tc) < 1e-4
+                                and ta > 0
+                                and td > 0
+                                and abs(rw - 2160) <= 8
+                                and abs(rh - 1080) <= 8
+                            ):
+                                pixel_pool[pix_key] = (src_im, 0, 0)
                             else:
-                                pixel_pool[pix_key] = trim_rgba(im)
+                                im, _, _ = rasterize_leaf(src_im, total_mat, wx0, wy0, wx1, wy1)
+                                if is_terrain:
+                                    pixel_pool[pix_key] = (im, 0, 0)
+                                else:
+                                    pixel_pool[pix_key] = trim_rgba(im)
                         _, trim_dx, trim_dy = pixel_pool[pix_key]
                         ax = round(-ox - trim_dx, 2)
                         ay = round(-oy - trim_dy, 2)
@@ -845,7 +932,11 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
                         last_comp_fkey = fkey
 
                 if seq:
-                    animations[f"f{r_idx + 1}"] = {"frames": seq, "loop": True}
+                    anim_key = "f1" if is_terrain else f"f{r_idx + 1}"
+                    animations[anim_key] = {"frames": seq, "loop": True}
+                    if is_terrain:
+                        root_frame_count = 1
+                        break
 
         if not pixel_pool:
             seq = []
@@ -858,15 +949,21 @@ def process_one_swf(args: tuple[str, str, bool]) -> dict[str, Any]:
             animations["f1"] = {"frames": seq, "loop": True}
 
         pack_list = [(k, v[0]) for k, v in pixel_pool.items()]
-        atlas_img, rects, pack_scale = shelf_pack(pack_list, padding=2, max_dim=2168 if is_terrain else 2048)
+        unique_pack_list, pix_alias = deduplicate_named_images(pack_list)
+        atlas_img, rects, pack_scale = shelf_pack(
+            unique_pack_list,
+            padding=2,
+            max_dim=DEFAULT_MAX_ATLAS_DIM,
+            soft_tiers=() if is_terrain else DEFAULT_SOFT_TIERS,
+        )
 
         webp_name = f"{sprite_id}.webp"
         json_name = f"{sprite_id}.atlas.json"
-        atlas_img.save(out_dir / webp_name, "WEBP", quality=85, method=0)
+        save_atlas_webp(atlas_img, out_dir / webp_name, is_terrain=is_terrain)
 
         frames_meta = {}
         for fkey, (pix_key, ax, ay) in frame_refs.items():
-            x, y, w, h = rects[pix_key]
+            x, y, w, h = rects[pix_alias[pix_key]]
             frames_meta[fkey] = {
                 "x": x,
                 "y": y,
