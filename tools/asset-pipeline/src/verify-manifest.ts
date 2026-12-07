@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { AssetManifestSchema, SpriteAtlasMetadataSchema, type GameItem } from "@sef/shared-types";
 import { GAME_DATA_DIR, GENERATED_ASSETS_DIR, UPSTREAM_DIR } from "./paths.js";
 
@@ -16,10 +17,117 @@ const REQUIRED_TERRAINS = [
   "islandbigboss3"
 ];
 
+const THUMB_EXT_ORDER = ["jpg", "png", "jpeg", "webp"] as const;
+
+export interface ThumbsIndex {
+  version: string;
+  thumbs: Record<string, string[]>;
+  spriteFallbacks: string[];
+}
+
 function sha256(filePath: string): string {
   const hash = crypto.createHash("sha256");
   hash.update(fs.readFileSync(filePath));
   return hash.digest("hex");
+}
+
+function resolveVersionFromManifest(generatedAssetsDir: string): string {
+  const manifestPath = path.join(generatedAssetsDir, "manifest.json");
+  if (!fs.existsSync(manifestPath)) return "1.4.07";
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as { version?: unknown };
+    return typeof parsed.version === "string" && parsed.version.length > 0 ? parsed.version : "1.4.07";
+  } catch {
+    return "1.4.07";
+  }
+}
+
+function scanValidSpriteIds(generatedAssetsDir: string): string[] {
+  const spritesDir = path.join(generatedAssetsDir, "sprites");
+  if (!fs.existsSync(spritesDir)) return [];
+
+  const validIds: string[] = [];
+  const atlasJsonFiles = fs.readdirSync(spritesDir).filter((f) => f.endsWith(".atlas.json")).sort();
+  for (const fn of atlasJsonFiles) {
+    const id = fn.replace(/\.atlas\.json$/, "");
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(spritesDir, fn), "utf-8")) as { atlasImage?: unknown };
+      if (typeof raw.atlasImage !== "string" || raw.atlasImage.length === 0) continue;
+      const imgFull = path.join(generatedAssetsDir, raw.atlasImage);
+      if (fs.existsSync(imgFull) && fs.statSync(imgFull).size > 0) {
+        validIds.push(id);
+      }
+    } catch {
+      // Skip malformed atlas metadata files
+    }
+  }
+  return validIds;
+}
+
+export function buildThumbsIndex(
+  generatedAssetsDir: string,
+  options?: { version?: string; validSpriteIds?: Iterable<string> }
+): ThumbsIndex {
+  const thumbsDir = path.join(generatedAssetsDir, "ui", "thumbs");
+  const thumbExtByStem = new Map<string, string>();
+
+  if (fs.existsSync(thumbsDir)) {
+    for (const fn of fs.readdirSync(thumbsDir).sort()) {
+      const dot = fn.lastIndexOf(".");
+      if (dot <= 0) continue;
+      const stem = fn.slice(0, dot);
+      const ext = fn.slice(dot + 1).toLowerCase();
+      const nextRank = THUMB_EXT_ORDER.indexOf(ext as (typeof THUMB_EXT_ORDER)[number]);
+      if (nextRank < 0) continue;
+
+      const existingExt = thumbExtByStem.get(stem);
+      if (!existingExt) {
+        thumbExtByStem.set(stem, ext);
+      } else {
+        const prevRank = THUMB_EXT_ORDER.indexOf(existingExt as (typeof THUMB_EXT_ORDER)[number]);
+        if (nextRank < prevRank) {
+          thumbExtByStem.set(stem, ext);
+        }
+      }
+    }
+  }
+
+  const grouped = new Map<string, string[]>();
+  for (const [stem, ext] of thumbExtByStem) {
+    const list = grouped.get(ext) ?? [];
+    list.push(stem);
+    grouped.set(ext, list);
+  }
+
+  const thumbs: Record<string, string[]> = {};
+  for (const ext of Array.from(grouped.keys()).sort()) {
+    const list = grouped.get(ext);
+    if (list && list.length > 0) {
+      thumbs[ext] = list.sort();
+    }
+  }
+
+  const spriteIds = options?.validSpriteIds
+    ? Array.from(new Set(options.validSpriteIds)).sort()
+    : scanValidSpriteIds(generatedAssetsDir);
+  const spriteFallbacks = spriteIds.filter((id) => !thumbExtByStem.has(id)).sort();
+
+  return {
+    version: options?.version ?? resolveVersionFromManifest(generatedAssetsDir),
+    thumbs,
+    spriteFallbacks
+  };
+}
+
+export function writeThumbsIndex(
+  generatedAssetsDir: string,
+  options?: { version?: string; validSpriteIds?: Iterable<string> }
+): ThumbsIndex {
+  const index = buildThumbsIndex(generatedAssetsDir, options);
+  const outPath = path.join(generatedAssetsDir, "thumbs-index.json");
+  fs.mkdirSync(generatedAssetsDir, { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(index));
+  return index;
 }
 
 function main(): void {
@@ -48,7 +156,7 @@ function main(): void {
     const jsonPath = path.join(spritesDir, fn);
     const parsed = SpriteAtlasMetadataSchema.parse(JSON.parse(fs.readFileSync(jsonPath, "utf-8")));
     const imgFull = path.join(GENERATED_ASSETS_DIR, parsed.atlasImage);
-    if (!fs.existsSync(imgFull)) {
+    if (!fs.existsSync(imgFull) || fs.statSync(imgFull).size === 0) {
       throw new Error(`Atlas image missing for ${id}: ${imgFull}`);
     }
     const sourceType = REQUIRED_TERRAINS.includes(id) ? "terrain" : "bitmap";
@@ -92,11 +200,19 @@ function main(): void {
   const manifestPath = path.join(GENERATED_ASSETS_DIR, "manifest.json");
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
 
+  const thumbsIndex = writeThumbsIndex(GENERATED_ASSETS_DIR, {
+    version: manifest.version,
+    validSpriteIds: Object.keys(manifest.sprites)
+  });
+  const thumbsTotal = Object.values(thumbsIndex.thumbs).reduce((acc, list) => acc + list.length, 0);
+
   console.log("[verify-manifest] Manifest written & validated:", {
     sprites: Object.keys(manifest.sprites).length,
     terrainsOk: `${REQUIRED_TERRAINS.length}/${REQUIRED_TERRAINS.length}`,
     sfx: sfxCount,
     music: musicCount,
+    thumbs: thumbsTotal,
+    spriteFallbacks: thumbsIndex.spriteFallbacks.length,
     webStoreItems: webStoreItems.length,
     missingWebStoreSprites: missingWebStoreSprites.length
   });
@@ -109,4 +225,15 @@ function main(): void {
   }
 }
 
-main();
+function isMainEntrypoint(): boolean {
+  if (!process.argv[1]) return false;
+  const argPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  return process.platform === "win32"
+    ? argPath.toLowerCase() === selfPath.toLowerCase()
+    : argPath === selfPath;
+}
+
+if (isMainEntrypoint()) {
+  main();
+}

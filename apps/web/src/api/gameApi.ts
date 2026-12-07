@@ -14,7 +14,7 @@ import {
   type CommandSideEvent,
   type UnitBehaviorProfile
 } from "@sef/engine-sim";
-import { IS_STATIC_MODE, dataUrl } from "./paths.js";
+import { IS_STATIC_MODE, dataUrl, loadThumbsIndex } from "./paths.js";
 
 export interface ApiMapListEntry {
   key: string;
@@ -315,7 +315,8 @@ export const gameApi = {
         fetch("/api/game-data/collections"),
         fetch("/api/game-data/localization/en"),
         fetch("/api/game-data/localization/es"),
-        fetch("/api/saves")
+        fetch("/api/saves"),
+        loadThumbsIndex()
       ]);
 
       if (!itemsRes.ok) throw new Error(`HTTP ${itemsRes.status} loading items`);
@@ -375,7 +376,8 @@ export const gameApi = {
       fetchJsonOptional<ExpansionPriceEntry[]>(dataUrl("expansion_prices.json"), []),
       fetchJsonOptional<Record<string, unknown>>(dataUrl("globals.json"), {}),
       fetchJsonOptional<unknown>(dataUrl("maps/initial1407.json"), null),
-      idbGetAllEmpires()
+      idbGetAllEmpires(),
+      loadThumbsIndex()
     ]);
 
     if (!itemsRes.ok) throw new Error(`HTTP ${itemsRes.status} loading static items.json`);

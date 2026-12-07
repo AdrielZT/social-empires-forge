@@ -3,17 +3,12 @@ import path from "node:path";
 import type { GameItem, SpriteAtlasMetadata } from "@sef/shared-types";
 import { GAME_DATA_DIR, GENERATED_ASSETS_DIR, REPO_ROOT, UPSTREAM_DIR } from "./paths.js";
 
-function extractPathSet(pathsTsSrc: string, setName: string): Set<string> {
-  const re = new RegExp(`const ${setName} = new Set<string>\\(\\[([\\s\\S]*?)\\]\\);`);
-  const match = pathsTsSrc.match(re);
-  if (!match) return new Set();
-  const values = new Set<string>();
-  const itemRe = /"([^"]+)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = itemRe.exec(match[1]!)) !== null) {
-    values.add(m[1]!);
-  }
-  return values;
+const THUMB_EXT_ORDER = ["jpg", "png", "jpeg", "webp"] as const;
+
+interface ThumbsIndexFile {
+  version?: string;
+  thumbs?: Record<string, string[]>;
+  spriteFallbacks?: string[];
 }
 
 function walkJsonFiles(dir: string): string[] {
@@ -30,6 +25,7 @@ function walkJsonFiles(dir: string): string[] {
 function main(): void {
   const spritesDir = path.join(GENERATED_ASSETS_DIR, "sprites");
   const thumbsDir = path.join(GENERATED_ASSETS_DIR, "ui", "thumbs");
+  const thumbsIndexPath = path.join(GENERATED_ASSETS_DIR, "thumbs-index.json");
   const itemsPath = path.join(GAME_DATA_DIR, "items.json");
   const mapsDir = path.join(GAME_DATA_DIR, "maps");
   const pathsTsPath = path.join(REPO_ROOT, "apps", "web", "src", "api", "paths.ts");
@@ -75,7 +71,7 @@ function main(): void {
     }
   }
 
-  // Index generated thumbnails
+  // Index generated thumbnails (same precedence as verify-manifest.ts / prepare-pages.mjs)
   const thumbsExt = new Map<string, string>();
   if (fs.existsSync(thumbsDir)) {
     for (const fn of fs.readdirSync(thumbsDir).sort()) {
@@ -83,16 +79,46 @@ function main(): void {
       if (dot <= 0) continue;
       const stem = fn.slice(0, dot);
       const ext = fn.slice(dot + 1).toLowerCase();
-      thumbsExt.set(stem, ext);
+      const nextRank = THUMB_EXT_ORDER.indexOf(ext as (typeof THUMB_EXT_ORDER)[number]);
+      if (nextRank < 0) continue;
+      const existingExt = thumbsExt.get(stem);
+      if (!existingExt) {
+        thumbsExt.set(stem, ext);
+      } else {
+        const prevRank = THUMB_EXT_ORDER.indexOf(existingExt as (typeof THUMB_EXT_ORDER)[number]);
+        if (nextRank < prevRank) thumbsExt.set(stem, ext);
+      }
     }
   }
 
   const pathsSrc = fs.readFileSync(pathsTsPath, "utf-8");
-  const pngStems = extractPathSet(pathsSrc, "PNG_THUMB_STEMS");
-  const spriteFallback = extractPathSet(pathsSrc, "SPRITE_FALLBACK_THUMBS");
-  const noThumbOrSprite = extractPathSet(pathsSrc, "NO_THUMB_OR_SPRITE");
+  const hardcodedSetsInPathsTs = ["PNG_THUMB_STEMS", "SPRITE_FALLBACK_THUMBS", "NO_THUMB_OR_SPRITE"].filter((sym) =>
+    new RegExp(`\\b${sym}\\b`).test(pathsSrc)
+  );
 
-  // 1. Cross-check catalog items against generated sprites and paths.ts
+  const manifestMissing = !fs.existsSync(thumbsIndexPath);
+  const manifestThumbExt = new Map<string, string>();
+  const manifestSpriteFallback = new Set<string>();
+  if (!manifestMissing) {
+    const rawIndex = JSON.parse(fs.readFileSync(thumbsIndexPath, "utf-8")) as ThumbsIndexFile;
+    if (rawIndex.thumbs && typeof rawIndex.thumbs === "object") {
+      for (const [ext, stems] of Object.entries(rawIndex.thumbs)) {
+        if (!Array.isArray(stems)) continue;
+        for (const stem of stems) {
+          if (typeof stem === "string" && !manifestThumbExt.has(stem)) {
+            manifestThumbExt.set(stem, ext.toLowerCase());
+          }
+        }
+      }
+    }
+    if (Array.isArray(rawIndex.spriteFallbacks)) {
+      for (const stem of rawIndex.spriteFallbacks) {
+        if (typeof stem === "string") manifestSpriteFallback.add(stem);
+      }
+    }
+  }
+
+  // 1. Cross-check catalog items against generated sprites and thumbs
   const recoverableMissingWebSprites: { id: number; type: string; imgName: string; name: string; hasThumb: boolean }[] = [];
   const deprecatedOrNoUpstreamSwf: { id: number; type: string; imgName: string; name: string; hasThumb: boolean }[] = [];
   const expectedUpstreamMissing: { id: number; type: string; imgName: string; name: string }[] = [];
@@ -105,16 +131,33 @@ function main(): void {
       mobileOnlyMissingSprites.push(it.id);
       continue;
     }
-    if (noThumbOrSprite.has(it.imgName)) {
+
+    if (upstreamSwfStems.size > 0) {
+      const isDeprecatedOrNoSwf =
+        !it.inStore &&
+        (it.name.includes("(Erase)") ||
+          (it.id >= 49987 && it.id <= 50030) ||
+          !upstreamSwfStems.has(it.imgName));
+      if (isDeprecatedOrNoSwf) {
+        deprecatedOrNoUpstreamSwf.push({
+          id: it.id,
+          type: it.type,
+          imgName: it.imgName,
+          name: it.name,
+          hasThumb: thumbsExt.has(it.imgName)
+        });
+      } else {
+        recoverableMissingWebSprites.push({
+          id: it.id,
+          type: it.type,
+          imgName: it.imgName,
+          name: it.name,
+          hasThumb: thumbsExt.has(it.imgName)
+        });
+      }
+    } else if (!it.inStore && !thumbsExt.has(it.imgName)) {
       expectedUpstreamMissing.push({ id: it.id, type: it.type, imgName: it.imgName, name: it.name });
-      continue;
-    }
-    const isDeprecatedOrNoSwf =
-      !it.inStore &&
-      (it.name.includes("(Erase)") ||
-        (it.id >= 49987 && it.id <= 50030) ||
-        (upstreamSwfStems.size > 0 && !upstreamSwfStems.has(it.imgName)));
-    if (isDeprecatedOrNoSwf) {
+    } else if (!it.inStore && (it.name.includes("(Erase)") || (it.id >= 49987 && it.id <= 50030))) {
       deprecatedOrNoUpstreamSwf.push({
         id: it.id,
         type: it.type,
@@ -161,20 +204,19 @@ function main(): void {
     mapItemsMissingSprite.push({ itemId, imgName: info.imgName, maps: Array.from(info.maps).sort() });
   }
 
-  // 3. Cross-check paths.ts sets
-  const webUniqueImgs = Array.from(
-    new Set(items.filter((i) => !i.onlyMobile && i.imgName).map((i) => i.imgName))
-  ).sort();
-
-  const wrongPngExt = webUniqueImgs.filter((s) => thumbsExt.get(s) === "png" && !pngStems.has(s));
-  const missingSpriteFallback = webUniqueImgs.filter(
-    (s) => !thumbsExt.has(s) && validSprites.has(s) && !spriteFallback.has(s)
-  );
-  const missingNoThumbOrSprite = webUniqueImgs.filter(
-    (s) => !thumbsExt.has(s) && !validSprites.has(s) && !noThumbOrSprite.has(s)
-  );
-  const staleInNoThumbOrSprite = Array.from(noThumbOrSprite)
-    .filter((s) => validSprites.has(s) || thumbsExt.has(s))
+  // 3. Cross-check thumbs-index.json against disk and ensure paths.ts has no hardcoded sets
+  const wrongThumbExt = Array.from(thumbsExt.entries())
+    .filter(([stem, ext]) => manifestThumbExt.get(stem) !== ext)
+    .map(([stem]) => stem)
+    .sort();
+  const staleThumbEntry = Array.from(manifestThumbExt.keys())
+    .filter((stem) => !thumbsExt.has(stem))
+    .sort();
+  const missingSpriteFallback = Array.from(validSprites.keys())
+    .filter((s) => !thumbsExt.has(s) && !manifestSpriteFallback.has(s))
+    .sort();
+  const staleSpriteFallback = Array.from(manifestSpriteFallback)
+    .filter((s) => thumbsExt.has(s) || !validSprites.has(s))
     .sort();
 
   // 4. Atlas quality checks (packScale, composite 640 clip, tiny loop buildings, unit f1 vs f6)
@@ -236,6 +278,14 @@ function main(): void {
     }
   }
 
+  const pathsMismatchCount =
+    (manifestMissing ? 1 : 0) +
+    hardcodedSetsInPathsTs.length +
+    wrongThumbExt.length +
+    staleThumbEntry.length +
+    missingSpriteFallback.length +
+    staleSpriteFallback.length;
+
   const report = {
     totals: {
       catalogItems: items.length,
@@ -250,10 +300,12 @@ function main(): void {
     deprecatedOrNoUpstreamSwf,
     mapItemsMissingSprite,
     pathsMismatches: {
-      wrongPngExt,
+      manifestMissing,
+      hardcodedSetsInPathsTs,
+      wrongThumbExt,
+      staleThumbEntry,
       missingSpriteFallback,
-      missingNoThumbOrSprite,
-      staleInNoThumbOrSprite
+      staleSpriteFallback
     },
     atlasQuality: {
       missingPackScaleCount: missingPackScale.length,
@@ -275,17 +327,19 @@ function main(): void {
     recoverableMissingWebSprites: recoverableMissingWebSprites.length,
     deprecatedOrNoUpstreamSwf: deprecatedOrNoUpstreamSwf.length,
     mapItemsMissingSprite: mapItemsMissingSprite.length,
-    pathsMismatches:
-      wrongPngExt.length +
-      missingSpriteFallback.length +
-      missingNoThumbOrSprite.length +
-      staleInNoThumbOrSprite.length,
+    pathsMismatches: pathsMismatchCount,
     missingPackScale: missingPackScale.length,
     compositeNear640: compositeNear640.length,
     tinyLoopBuildings: tinyLoopBuildings.length,
     brokenUnitIdle: brokenUnitIdle.length
   });
 
+  if (manifestMissing) {
+    console.error("[audit-missing-assets] Missing assets/generated/thumbs-index.json. Run 'pnpm assets:verify' first.");
+  }
+  if (hardcodedSetsInPathsTs.length > 0) {
+    console.error("[audit-missing-assets] Hardcoded sets still present in apps/web/src/api/paths.ts:", hardcodedSetsInPathsTs);
+  }
   if (recoverableMissingWebSprites.length > 0) {
     console.error("[audit-missing-assets] Recoverable missing web sprites:", recoverableMissingWebSprites);
   }
@@ -299,13 +353,9 @@ function main(): void {
     console.error("[audit-missing-assets] Units with missing/tiny idle f1:", brokenUnitIdle);
   }
 
-  const pathsMismatchCount =
-    wrongPngExt.length +
-    missingSpriteFallback.length +
-    missingNoThumbOrSprite.length +
-    staleInNoThumbOrSprite.length;
-
   if (
+    manifestMissing ||
+    hardcodedSetsInPathsTs.length > 0 ||
     brokenAtlases.length > 0 ||
     recoverableMissingWebSprites.length > 0 ||
     mapItemsMissingSprite.length > 0 ||
