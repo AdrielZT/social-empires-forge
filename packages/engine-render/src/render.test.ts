@@ -13,6 +13,7 @@ import {
   directionFrame,
   directionScaleX,
   getExpansionDiamond,
+  resolveSpellAtlasFrames,
   type LoadedSpriteAtlas,
   type RenderEntityData
 } from "./index.js";
@@ -445,6 +446,239 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     internal.updateSpriteAnimation(vis4, 0);
     expect(vis4.sprite.scale.x).toBeCloseTo(2, 5);
     expect(vis4.sprite.scale.y).toBeCloseTo(2, 5);
+
+    renderer.destroy();
+  });
+
+  it("extracts ordered frames from root-timeline and multi-phase magic atlases without duplicating phases", () => {
+    const makeMetaAtlas = (
+      id: string,
+      animations: LoadedSpriteAtlas["meta"]["animations"]
+    ): LoadedSpriteAtlas => {
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      for (const anim of Object.values(animations)) {
+        for (const fk of anim.frames) {
+          if (!frames[fk]) {
+            const rect = { x: 0, y: 0, w: 64, h: 64, anchorX: 32, anchorY: 32 };
+            frames[fk] = rect;
+            textures.set(fk, { texture: Texture.EMPTY, rect });
+          }
+        }
+      }
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 256,
+          atlasHeight: 256,
+          rootFrames: Object.keys(animations).length,
+          frames,
+          animations
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const rootTimelineAtlas = makeMetaAtlas("magic_fire", {
+      f10: { frames: ["k10"], loop: true },
+      f2: { frames: ["k2"], loop: true },
+      f1: { frames: ["k1"], loop: true },
+      f3: { frames: ["k3"], loop: true }
+    });
+    expect(resolveSpellAtlasFrames(rootTimelineAtlas)).toEqual(["k1", "k2", "k3", "k10"]);
+
+    const multiPhaseAtlas = makeMetaAtlas("magic_black_hole", {
+      f1: { frames: ["p1", "p2", "p3"], loop: true },
+      f2: { frames: ["p1", "p2", "p3"], loop: true },
+      f3: { frames: ["p1", "p2", "p3"], loop: true },
+      f4: { frames: ["p1", "p2", "p3", "p1"], loop: true },
+      f5: { frames: ["v1", "v2", "v3", "v4"], loop: true },
+      f6: { frames: ["v1", "v2", "v3", "v4"], loop: true }
+    });
+    expect(resolveSpellAtlasFrames(multiPhaseAtlas)).toEqual(["p1", "p2", "p3", "v1", "v2", "v3", "v4"]);
+  });
+
+  it("plays cached spell sprite VFX with packScale/anchor, falls back when missing, and animates spellPreview marquee", async () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      vfxLayer: { children: unknown[] };
+      spellEffects: {
+        sprite: {
+          visible: boolean;
+          scale: { x: number; y: number };
+          anchor: { x: number; y: number };
+        } | null;
+        lastFrameIdx: number;
+      }[];
+      spellPreviewSprite: { visible: boolean };
+      spellPreviewLastFrameIdx: number;
+      updateVfx: (dtMs: number) => void;
+      drawHoverOverlay: (tx: number, ty: number) => void;
+    };
+    const cache = (renderer.atlasLoader as unknown as { cache: Map<string, LoadedSpriteAtlas> }).cache;
+
+    const makeMagicAtlas = (
+      id: string,
+      frameRects: Record<string, { w: number; h: number; anchorX: number; anchorY: number }>,
+      fps = 24,
+      packScale?: number
+    ): LoadedSpriteAtlas => {
+      const keys = Object.keys(frameRects);
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const animations: LoadedSpriteAtlas["meta"]["animations"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      keys.forEach((fk, idx) => {
+        const r = { x: 0, y: 0, ...frameRects[fk]! };
+        frames[fk] = r;
+        animations[`f${idx + 1}`] = { frames: [fk], loop: true };
+        textures.set(fk, { texture: Texture.EMPTY, rect: r });
+      });
+      return {
+        id,
+        meta: {
+          id,
+          fps,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 512,
+          atlasHeight: 512,
+          rootFrames: keys.length,
+          ...(packScale !== undefined ? { packScale } : {}),
+          frames,
+          animations
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    // Case A: cached spell sprite with packScale=0.5 and anchorY > h (like magic_fire falling from above)
+    cache.set(
+      "magic_fire",
+      makeMagicAtlas(
+        "magic_fire",
+        {
+          k0: { w: 65, h: 134, anchorX: 27, anchorY: 318 },
+          k1: { w: 80, h: 134, anchorX: 34, anchorY: 246 }
+        },
+        24,
+        0.5
+      )
+    );
+    renderer.spawnSpellBurst(50, 50, 5.5, 0xff5722, "magic_fire");
+    expect(internal.spellEffects).toHaveLength(1);
+    const fx = internal.spellEffects[0]!;
+    expect(fx.sprite).not.toBeNull();
+    expect(fx.sprite!.visible).toBe(true);
+    expect(fx.sprite!.scale.x).toBeCloseTo(2, 5);
+    expect(fx.sprite!.anchor.x).toBeCloseTo(27 / 65, 5);
+    expect(fx.sprite!.anchor.y).toBeCloseTo(318 / 134, 5);
+    expect(fx.sprite!.anchor.y).toBeGreaterThan(1);
+    expect(fx.lastFrameIdx).toBe(0);
+
+    internal.updateVfx(50);
+    expect(fx.lastFrameIdx).toBe(1);
+
+    internal.updateVfx(800);
+    expect(internal.spellEffects).toHaveLength(0);
+    expect(internal.vfxLayer.children).toHaveLength(0);
+
+    // Case B: missing spell atlas falls back cleanly to procedural ring without errors
+    const loadSpy = vi.spyOn(renderer.atlasLoader, "load").mockResolvedValue(null);
+    renderer.spawnSpellBurst(52, 48, 5.5, 0x38bdf8, "magic_missing");
+    await Promise.resolve();
+    expect(loadSpy).toHaveBeenCalledWith("magic_missing");
+    expect(internal.spellEffects).toHaveLength(1);
+    expect(internal.spellEffects[0]!.sprite!.visible).toBe(false);
+    internal.updateVfx(200);
+    expect(internal.spellEffects).toHaveLength(1);
+    internal.updateVfx(600);
+    expect(internal.spellEffects).toHaveLength(0);
+
+    // Case C: spellPreview marquee (magic_cast_marquee) animates and hides on clear
+    cache.set(
+      "magic_cast_marquee",
+      makeMagicAtlas(
+        "magic_cast_marquee",
+        {
+          m0: { w: 200, h: 100, anchorX: 100, anchorY: 88 },
+          m1: { w: 200, h: 100, anchorX: 100, anchorY: 88 },
+          m2: { w: 200, h: 100, anchorX: 100, anchorY: 88 }
+        },
+        20,
+        0.5
+      )
+    );
+    renderer.setSpellPreview({ magicId: 2, radiusTiles: 5.5, color: 0xff5722 });
+    internal.drawHoverOverlay(50, 50);
+    expect(internal.spellPreviewSprite.visible).toBe(true);
+    expect(internal.spellPreviewLastFrameIdx).toBe(0);
+
+    internal.updateVfx(60);
+    expect(internal.spellPreviewLastFrameIdx).toBe(1);
+
+    renderer.setSpellPreview(null);
+    expect(internal.spellPreviewSprite.visible).toBe(false);
+
+    renderer.destroy();
+  });
+
+  it("renders dizzy and burning status overlays and tint priorities in updateStatusOverlays", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          sprite: { tint: number };
+          statusOverlay: { visible: boolean };
+        }
+      >;
+    };
+
+    const baseUnit: RenderEntityData = {
+      uid: 301,
+      itemId: 508,
+      imgName: "arquero",
+      name: "Archer",
+      type: "u",
+      tx: 50,
+      ty: 50,
+      width: 1,
+      height: 1,
+      orientation: 1,
+      animState: 0,
+      hp: 100,
+      maxHp: 100,
+      flying: false
+    };
+
+    renderer.setEntities([baseUnit]);
+    const vis = internal.visuals.get(301)!;
+    expect(vis.sprite.tint).toBe(0xffffff);
+    expect(vis.statusOverlay.visible).toBe(false);
+
+    renderer.setEntities([{ ...baseUnit, burning: true }]);
+    expect(vis.sprite.tint).toBe(0xff8a4c);
+    expect(vis.statusOverlay.visible).toBe(true);
+
+    renderer.setEntities([{ ...baseUnit, dizzy: true, burning: false }]);
+    expect(vis.sprite.tint).toBe(0xfde68a);
+    expect(vis.statusOverlay.visible).toBe(true);
+
+    renderer.setEntities([{ ...baseUnit, frozen: true, burning: true, dizzy: true }]);
+    expect(vis.sprite.tint).toBe(0x7dd3fc);
+    expect(vis.statusOverlay.visible).toBe(true);
+
+    renderer.setEntities([{ ...baseUnit, frozen: false, burning: false, dizzy: false }]);
+    expect(vis.sprite.tint).toBe(0xffffff);
+    expect(vis.statusOverlay.visible).toBe(false);
 
     renderer.destroy();
   });

@@ -53,6 +53,8 @@ export interface RenderEntityData {
   poisoned?: boolean;
   shielded?: boolean;
   enlarged?: boolean;
+  dizzy?: boolean;
+  burning?: boolean;
 }
 
 export interface RenderProjectileData {
@@ -77,6 +79,7 @@ export interface SpellPreview {
   magicId: number;
   radiusTiles: number;
   color: number;
+  marqueeSpriteId?: string;
 }
 
 export interface RendererMetrics {
@@ -148,6 +151,7 @@ interface EntityVisual {
   sprite: Sprite;
   selectionRing: Graphics;
   hpBar: Graphics;
+  statusOverlay: Graphics;
   collectBadge: Graphics;
   atlas: LoadedSpriteAtlas | null;
   loadingAtlas: boolean;
@@ -172,10 +176,19 @@ interface FloatingTextItem {
 
 interface SpellRingEffect {
   g: Graphics;
+  sprite: Sprite | null;
+  spriteId?: string;
+  atlas: LoadedSpriteAtlas | null;
+  frames: string[];
+  fps: number;
+  spriteElapsedSec: number;
+  lastFrameIdx: number;
+  disposed: boolean;
   wx: number;
   wy: number;
   maxRadiusPx: number;
   color: number;
+  ringDurationMs: number;
   lifeMs: number;
   maxLifeMs: number;
 }
@@ -222,6 +235,53 @@ export function computeAnimationFrameIndex(
     return Math.min(frameCount - 1, rawIdx);
   }
   return rawIdx % frameCount;
+}
+
+/**
+ * Extracts a linear frame sequence from any `magic_*.atlas.json` sprite atlas:
+ * - Single-frame root timelines (`f1..fN` with 1 frame each) are sorted numerically and concatenated.
+ * - Multi-phase nested timelines (such as `magic_black_hole` with opening + vortex phases)
+ *   concatenate distinct phases in numeric order without repeating duplicate phase clips.
+ */
+export function resolveSpellAtlasFrames(atlas: LoadedSpriteAtlas): string[] {
+  const entries = Object.entries(atlas.meta.animations).filter(([, anim]) => anim.frames.length > 0);
+  if (entries.length === 0) {
+    return Object.keys(atlas.meta.frames);
+  }
+
+  entries.sort(([keyA], [keyB]) => {
+    const matchA = /^f(\d+)$/i.exec(keyA);
+    const matchB = /^f(\d+)$/i.exec(keyB);
+    if (matchA && matchB) {
+      return Number(matchA[1]) - Number(matchB[1]);
+    }
+    if (matchA) return -1;
+    if (matchB) return 1;
+    return keyA.localeCompare(keyB);
+  });
+
+  let maxClipLen = 0;
+  for (const [, anim] of entries) {
+    if (anim.frames.length > maxClipLen) {
+      maxClipLen = anim.frames.length;
+    }
+  }
+
+  if (maxClipLen <= 1) {
+    return entries.map(([, anim]) => anim.frames[0]!);
+  }
+
+  const out: string[] = [];
+  const seenFrames = new Set<string>();
+  for (const [, anim] of entries) {
+    const firstFrame = anim.frames[0];
+    if (!firstFrame || seenFrames.has(firstFrame)) continue;
+    for (const fk of anim.frames) {
+      out.push(fk);
+      seenFrames.add(fk);
+    }
+  }
+  return out.length > 0 ? out : [...entries[0]![1].frames];
 }
 
 export interface ExpansionDiamond {
@@ -272,6 +332,7 @@ export class IsoRenderer {
   private readonly gridLayer = new Graphics();
   private readonly expansionMarkersLayer = new Container();
   private readonly hoverLayer = new Graphics();
+  private readonly spellPreviewSprite = new Sprite(Texture.EMPTY);
   private readonly entityLayer = new Container();
   private readonly flyingLayer = new Container();
   private readonly projectileLayer = new Graphics();
@@ -298,6 +359,11 @@ export class IsoRenderer {
   private hoveredTile: { tx: number; ty: number } | null = null;
   private placementPreview: PlacementPreview | null = null;
   private spellPreview: SpellPreview | null = null;
+  private spellPreviewAtlas: LoadedSpriteAtlas | null = null;
+  private spellPreviewFrames: string[] = [];
+  private spellPreviewElapsedSec = 0;
+  private spellPreviewLastFrameIdx = -1;
+  private spellPreviewSpriteId = "";
   private renderAlpha = 1;
 
   // Input state
@@ -335,6 +401,8 @@ export class IsoRenderer {
     this.callbacks = callbacks;
     this.atlasLoader = new AtlasLoader(assetsBaseUrl, 340);
     this.camera = new CameraController(hostEl.clientWidth || 1280, hostEl.clientHeight || 720);
+    this.spellPreviewSprite.visible = false;
+    this.spellPreviewSprite.alpha = 0.78;
   }
 
   async init(): Promise<void> {
@@ -369,11 +437,14 @@ export class IsoRenderer {
     this.ghostSprite.visible = false;
     this.ghostSprite.alpha = 0.72;
     this.ghostSprite.anchor.set(0.5, 1.0);
+    this.spellPreviewSprite.visible = false;
+    this.spellPreviewSprite.alpha = 0.78;
 
     this.worldRoot.addChild(this.terrainLayer);
     this.worldRoot.addChild(this.gridLayer);
     this.worldRoot.addChild(this.expansionMarkersLayer);
     this.worldRoot.addChild(this.hoverLayer);
+    this.worldRoot.addChild(this.spellPreviewSprite);
     this.worldRoot.addChild(this.entityLayer);
     this.worldRoot.addChild(this.flyingLayer);
     this.worldRoot.addChild(this.ghostSprite);
@@ -444,6 +515,49 @@ export class IsoRenderer {
 
   setSpellPreview(preview: SpellPreview | null): void {
     this.spellPreview = preview;
+    if (!preview) {
+      this.spellPreviewSprite.visible = false;
+      this.spellPreviewSprite.texture = Texture.EMPTY;
+      this.spellPreviewAtlas = null;
+      this.spellPreviewFrames = [];
+      this.spellPreviewElapsedSec = 0;
+      this.spellPreviewLastFrameIdx = -1;
+      this.spellPreviewSpriteId = "";
+    } else {
+      const spriteId = preview.marqueeSpriteId ?? "magic_cast_marquee";
+      if (this.spellPreviewSpriteId !== spriteId || !this.spellPreviewAtlas) {
+        this.spellPreviewSpriteId = spriteId;
+        this.spellPreviewAtlas = null;
+        this.spellPreviewFrames = [];
+        this.spellPreviewElapsedSec = 0;
+        this.spellPreviewLastFrameIdx = -1;
+        this.spellPreviewSprite.visible = false;
+
+        const applyLoaded = (loaded: LoadedSpriteAtlas) => {
+          const frames = resolveSpellAtlasFrames(loaded);
+          if (frames.length === 0) return;
+          this.spellPreviewAtlas = loaded;
+          this.spellPreviewFrames = frames;
+          this.spellPreviewElapsedSec = 0;
+          this.spellPreviewLastFrameIdx = -1;
+          if (this.hoveredTile) {
+            this.drawHoverOverlay(this.hoveredTile.tx, this.hoveredTile.ty);
+          }
+        };
+
+        const cached = this.atlasLoader.getIfLoaded(spriteId);
+        if (cached) {
+          applyLoaded(cached);
+        } else {
+          void this.atlasLoader.load(spriteId).then((loaded) => {
+            if (this.destroyed || !this.spellPreview || this.spellPreviewSpriteId !== spriteId || !loaded) {
+              return;
+            }
+            applyLoaded(loaded);
+          });
+        }
+      }
+    }
     if (this.hoveredTile) this.drawHoverOverlay(this.hoveredTile.tx, this.hoveredTile.ty);
   }
 
@@ -520,21 +634,84 @@ export class IsoRenderer {
     });
   }
 
-  spawnSpellBurst(tx: number, ty: number, radiusTiles: number, color = 0xff7b29): void {
+  private applyVfxAtlasFrame(
+    sprite: Sprite,
+    atlas: LoadedSpriteAtlas,
+    frameKey: string,
+    extraScale = 1
+  ): boolean {
+    const entry = atlas.textures.get(frameKey);
+    if (!entry) return false;
+    const packScale = atlas.meta.packScale && atlas.meta.packScale > 0 ? atlas.meta.packScale : 1;
+    const effScale = extraScale / packScale;
+    const ax = entry.rect.w > 0 ? entry.rect.anchorX / entry.rect.w : 0.5;
+    const ay = entry.rect.h > 0 ? entry.rect.anchorY / entry.rect.h : 0.5;
+    sprite.texture = entry.texture;
+    sprite.anchor.set(ax, ay);
+    sprite.scale.set(effScale, effScale);
+    return true;
+  }
+
+  spawnSpellBurst(tx: number, ty: number, radiusTiles: number, color = 0xff7b29, spriteId?: string): void {
     if (this.destroyed) return;
     const pos = tileToScreen(tx, ty);
     const g = new Graphics();
     this.vfxLayer.addChild(g);
-    this.spellEffects.push({
+
+    const sprite = spriteId ? new Sprite(Texture.EMPTY) : null;
+    if (sprite) {
+      sprite.x = pos.x;
+      sprite.y = pos.y;
+      sprite.visible = false;
+      this.vfxLayer.addChild(sprite);
+    }
+
+    const effect: SpellRingEffect = {
       g,
+      sprite,
+      spriteId,
+      atlas: null,
+      frames: [],
+      fps: 24,
+      spriteElapsedSec: 0,
+      lastFrameIdx: -1,
+      disposed: false,
       wx: pos.x,
       wy: pos.y,
       maxRadiusPx: radiusTiles * ISO_TILE_WIDTH * 0.55,
       color,
+      ringDurationMs: 750,
       lifeMs: 0,
       maxLifeMs: 750
-    });
+    };
+    this.spellEffects.push(effect);
     this.camera.triggerShake(8);
+
+    if (sprite && spriteId) {
+      const bindAtlas = (loaded: LoadedSpriteAtlas) => {
+        const frames = resolveSpellAtlasFrames(loaded);
+        if (frames.length === 0) return;
+        effect.atlas = loaded;
+        effect.frames = frames;
+        effect.fps = Math.max(8, loaded.meta.fps || 24);
+        effect.spriteElapsedSec = 0;
+        effect.lastFrameIdx = 0;
+        effect.maxLifeMs = Math.max(effect.maxLifeMs, effect.lifeMs + Math.ceil((frames.length / effect.fps) * 1000));
+        if (this.applyVfxAtlasFrame(sprite, loaded, frames[0]!)) {
+          sprite.visible = true;
+        }
+      };
+
+      const cached = this.atlasLoader.getIfLoaded(spriteId);
+      if (cached) {
+        bindAtlas(cached);
+      } else {
+        void this.atlasLoader.load(spriteId).then((loaded) => {
+          if (this.destroyed || effect.disposed || !loaded) return;
+          bindAtlas(loaded);
+        });
+      }
+    }
   }
 
   spawnCommandPulse(tx: number, ty: number, color = 0x4ade80): void {
@@ -544,10 +721,18 @@ export class IsoRenderer {
     this.vfxLayer.addChild(g);
     this.spellEffects.push({
       g,
+      sprite: null,
+      atlas: null,
+      frames: [],
+      fps: 24,
+      spriteElapsedSec: 0,
+      lastFrameIdx: -1,
+      disposed: false,
       wx: pos.x,
       wy: pos.y,
       maxRadiusPx: 34,
       color,
+      ringDurationMs: 420,
       lifeMs: 0,
       maxLifeMs: 420
     });
@@ -841,12 +1026,15 @@ export class IsoRenderer {
     const sprite = new Sprite(Texture.EMPTY);
     const hpBar = new Graphics();
     hpBar.visible = false;
+    const statusOverlay = new Graphics();
+    statusOverlay.visible = false;
     const collectBadge = new Graphics();
     collectBadge.visible = false;
 
     container.addChild(selectionRing);
     container.addChild(sprite);
     container.addChild(hpBar);
+    container.addChild(statusOverlay);
     container.addChild(collectBadge);
 
     const targetLayer = ent.flying ? this.flyingLayer : this.entityLayer;
@@ -858,6 +1046,7 @@ export class IsoRenderer {
       sprite,
       selectionRing,
       hpBar,
+      statusOverlay,
       collectBadge,
       atlas: this.atlasLoader.getIfLoaded(ent.imgName),
       loadingAtlas: false,
@@ -917,12 +1106,14 @@ export class IsoRenderer {
     const yTop = Math.round(vis.spriteTopOffset);
 
     const badge = d.statusBadge ?? (d.collectReady ? "collect" : null);
-    const sig = `${Math.round(d.hp)}/${d.maxHp}|${showHp ? 1 : 0}|${isSel ? 1 : 0}|${d.team}|${badge ?? ""}|${d.collectType ?? ""}|${d.frozen ? 1 : 0}|${d.poisoned ? 1 : 0}|${d.shielded ? 1 : 0}|${Math.round((d.limitRatio ?? 0) * 20)}|${yTop}`;
+    const sig = `${Math.round(d.hp)}/${d.maxHp}|${showHp ? 1 : 0}|${isSel ? 1 : 0}|${d.team}|${badge ?? ""}|${d.collectType ?? ""}|${d.frozen ? 1 : 0}|${d.poisoned ? 1 : 0}|${d.shielded ? 1 : 0}|${d.dizzy ? 1 : 0}|${d.burning ? 1 : 0}|${Math.round((d.limitRatio ?? 0) * 20)}|${yTop}`;
     if (vis.lastOverlaySig === sig) return;
     vis.lastOverlaySig = sig;
 
     if (d.frozen) vis.sprite.tint = 0x7dd3fc;
+    else if (d.burning) vis.sprite.tint = 0xff8a4c;
     else if (d.poisoned) vis.sprite.tint = 0x86efac;
+    else if (d.dizzy) vis.sprite.tint = 0xfde68a;
     else if (d.shielded) vis.sprite.tint = 0xfef08a;
     else vis.sprite.tint = 0xffffff;
 
@@ -968,6 +1159,64 @@ export class IsoRenderer {
           color: ready ? 0xfacc15 : 0x38bdf8
         });
       }
+    }
+
+    const hasStatusFx = Boolean(d.dizzy || d.burning);
+    vis.statusOverlay.visible = hasStatusFx;
+    if (hasStatusFx) {
+      const g = vis.statusOverlay;
+      g.clear();
+      const crownY = -yTop - (showHp ? 18 : 6);
+      if (d.dizzy) {
+        g.ellipse(0, crownY, 15, 5).stroke({ width: 1.5, color: 0xfef08a, alpha: 0.9 });
+        const starOffsets: [number, number][] = [
+          [-13, crownY + 1],
+          [0, crownY - 5],
+          [13, crownY + 1]
+        ];
+        for (const [sx, sy] of starOffsets) {
+          g.moveTo(sx, sy - 4)
+            .lineTo(sx + 3.5, sy)
+            .lineTo(sx, sy + 4)
+            .lineTo(sx - 3.5, sy)
+            .closePath()
+            .fill({ color: 0xfacc15 })
+            .stroke({ width: 1, color: 0x78350f });
+        }
+      }
+      if (d.burning) {
+        const flameY = -Math.round(yTop * 0.45);
+        const flames: [number, number, number][] = [
+          [-11, flameY + 4, 0.85],
+          [0, flameY - 2, 1.05],
+          [11, flameY + 5, 0.85]
+        ];
+        for (const [fx, fy, sc] of flames) {
+          g.moveTo(fx, fy - 14 * sc)
+            .lineTo(fx + 6.5 * sc, fy + 2 * sc)
+            .lineTo(fx, fy + 6 * sc)
+            .lineTo(fx - 6.5 * sc, fy + 2 * sc)
+            .closePath()
+            .fill({ color: 0xea580c, alpha: 0.9 });
+          g.moveTo(fx, fy - 10 * sc)
+            .lineTo(fx + 4.5 * sc, fy + 1.5 * sc)
+            .lineTo(fx, fy + 4.5 * sc)
+            .lineTo(fx - 4.5 * sc, fy + 1.5 * sc)
+            .closePath()
+            .fill({ color: 0xf97316, alpha: 0.95 });
+          g.moveTo(fx, fy - 6 * sc)
+            .lineTo(fx + 2.5 * sc, fy + 1.5 * sc)
+            .lineTo(fx, fy + 3.5 * sc)
+            .lineTo(fx - 2.5 * sc, fy + 1.5 * sc)
+            .closePath()
+            .fill({ color: 0xfef08a });
+        }
+      }
+    } else {
+      vis.statusOverlay.clear();
+      vis.statusOverlay.x = 0;
+      vis.statusOverlay.y = 0;
+      vis.statusOverlay.alpha = 1;
     }
 
     vis.collectBadge.visible = badge !== null;
@@ -1150,6 +1399,20 @@ export class IsoRenderer {
       if (vis.collectBadge.visible) {
         vis.collectBadge.y = Math.sin(now * 0.0055 + vis.data.uid) * 5.5;
       }
+      if (vis.statusOverlay.visible) {
+        if (vis.data.dizzy) {
+          vis.statusOverlay.x = Math.sin(now * 0.012 + vis.data.uid) * 2.5;
+        } else if (vis.statusOverlay.x !== 0) {
+          vis.statusOverlay.x = 0;
+        }
+        if (vis.data.burning) {
+          vis.statusOverlay.y = Math.sin(now * 0.018 + vis.data.uid) * 1.8;
+          vis.statusOverlay.alpha = 0.82 + 0.18 * Math.sin(now * 0.024 + vis.data.uid);
+        } else {
+          if (vis.statusOverlay.y !== 0) vis.statusOverlay.y = 0;
+          if (vis.statusOverlay.alpha !== 1) vis.statusOverlay.alpha = 1;
+        }
+      }
     }
     this.visibleCount = visible;
 
@@ -1220,18 +1483,64 @@ export class IsoRenderer {
     for (let i = this.spellEffects.length - 1; i >= 0; i--) {
       const se = this.spellEffects[i]!;
       se.lifeMs += dtMs;
-      const p = Math.min(1, se.lifeMs / se.maxLifeMs);
       se.g.clear();
-      const rx = se.maxRadiusPx * (0.25 + 0.75 * p);
-      const ry = rx * 0.5;
-      se.g
-        .ellipse(se.wx, se.wy, rx, ry)
-        .fill({ color: se.color, alpha: (1 - p) * 0.35 })
-        .stroke({ width: 4, color: se.color, alpha: 1 - p });
+
+      const hasSpriteAtlas = Boolean(se.sprite && se.atlas && se.frames.length > 0);
+      const rp = Math.min(1, se.lifeMs / Math.max(1, se.ringDurationMs));
+      if (!hasSpriteAtlas) {
+        const rx = se.maxRadiusPx * (0.25 + 0.75 * rp);
+        const ry = rx * 0.5;
+        se.g
+          .ellipse(se.wx, se.wy, rx, ry)
+          .fill({ color: se.color, alpha: (1 - rp) * 0.35 })
+          .stroke({ width: 4, color: se.color, alpha: 1 - rp });
+      } else if (se.lifeMs < se.ringDurationMs) {
+        const rx = se.maxRadiusPx * (0.25 + 0.75 * rp);
+        const ry = rx * 0.5;
+        se.g
+          .ellipse(se.wx, se.wy, rx, ry)
+          .fill({ color: se.color, alpha: (1 - rp) * 0.16 })
+          .stroke({ width: 3, color: se.color, alpha: (1 - rp) * 0.65 });
+      }
+
+      if (se.sprite && se.atlas && se.frames.length > 0) {
+        se.spriteElapsedSec += dtSec;
+        const frameIdx = Math.floor(se.spriteElapsedSec * se.fps);
+        if (frameIdx < se.frames.length) {
+          if (frameIdx !== se.lastFrameIdx) {
+            se.lastFrameIdx = frameIdx;
+            this.applyVfxAtlasFrame(se.sprite, se.atlas, se.frames[frameIdx]!);
+          }
+          se.sprite.visible = true;
+        } else {
+          se.sprite.visible = false;
+        }
+      }
+
       if (se.lifeMs >= se.maxLifeMs) {
+        se.disposed = true;
         se.g.parent?.removeChild(se.g);
         se.g.destroy();
+        if (se.sprite) {
+          se.sprite.parent?.removeChild(se.sprite);
+          se.sprite.destroy();
+        }
         this.spellEffects.splice(i, 1);
+      }
+    }
+
+    if (
+      this.spellPreview &&
+      this.spellPreviewSprite.visible &&
+      this.spellPreviewAtlas &&
+      this.spellPreviewFrames.length > 0
+    ) {
+      this.spellPreviewElapsedSec += dtSec;
+      const fps = Math.max(8, this.spellPreviewAtlas.meta.fps || 24);
+      const idx = Math.floor(this.spellPreviewElapsedSec * fps) % this.spellPreviewFrames.length;
+      if (idx !== this.spellPreviewLastFrameIdx) {
+        this.spellPreviewLastFrameIdx = idx;
+        this.applyVfxAtlasFrame(this.spellPreviewSprite, this.spellPreviewAtlas, this.spellPreviewFrames[idx]!);
       }
     }
   }
@@ -1613,6 +1922,7 @@ export class IsoRenderer {
     this.hoverLayer.clear();
     if (tx < 0 || ty < 0 || tx >= 100 || ty >= 100) {
       this.ghostSprite.visible = false;
+      this.spellPreviewSprite.visible = false;
       return;
     }
 
@@ -1626,8 +1936,21 @@ export class IsoRenderer {
         .ellipse(p.x, p.y, rx, ry)
         .fill({ color: this.spellPreview.color, alpha: 0.22 })
         .stroke({ width: 3, color: this.spellPreview.color, alpha: 0.95 });
+      if (this.spellPreviewAtlas && this.spellPreviewFrames.length > 0) {
+        this.spellPreviewSprite.x = p.x;
+        this.spellPreviewSprite.y = p.y;
+        if (this.spellPreviewLastFrameIdx < 0) {
+          this.spellPreviewLastFrameIdx = 0;
+          this.applyVfxAtlasFrame(this.spellPreviewSprite, this.spellPreviewAtlas, this.spellPreviewFrames[0]!);
+        }
+        this.spellPreviewSprite.visible = true;
+      } else {
+        this.spellPreviewSprite.visible = false;
+      }
       return;
     }
+
+    this.spellPreviewSprite.visible = false;
 
     if (this.placementPreview) {
       const { width, height, valid } = this.placementPreview;
@@ -1770,6 +2093,24 @@ export class IsoRenderer {
     }
     this.keysPressed.clear();
     this.resizeObserver?.disconnect();
+    for (const se of this.spellEffects) {
+      se.disposed = true;
+      se.g.parent?.removeChild(se.g);
+      se.g.destroy();
+      if (se.sprite) {
+        se.sprite.parent?.removeChild(se.sprite);
+        se.sprite.destroy();
+      }
+    }
+    this.spellEffects.length = 0;
+    for (const ft of this.floatingTexts) {
+      ft.text.parent?.removeChild(ft.text);
+      ft.text.destroy();
+    }
+    this.floatingTexts.length = 0;
+    this.spellPreviewAtlas = null;
+    this.spellPreviewFrames = [];
+    this.spellPreviewSprite.visible = false;
     this.atlasLoader.destroy();
     this.app?.destroy(true);
     this.app = null;
