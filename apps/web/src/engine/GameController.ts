@@ -1839,11 +1839,19 @@ export class GameController {
         case "heal":
           this.renderer.spawnNumberParticle(ev.tx, ev.ty, "heal", `+${ev.amount}`);
           break;
-        case "spell_cast":
-          this.renderer.spawnSpellBurst(ev.tx, ev.ty, ev.radius, SPELL_COLORS[ev.magicId] ?? 0x38bdf8);
+        case "spell_cast": {
+          const spellImgName = store.magics.find((m) => m.id === ev.magicId)?.imgName;
+          this.renderer.spawnSpellBurst(
+            ev.tx,
+            ev.ty,
+            ev.radius,
+            SPELL_COLORS[ev.magicId] ?? 0x38bdf8,
+            spellImgName
+          );
           break;
+        }
         case "limit_cast":
-          this.renderer.spawnSpellBurst(ev.tx, ev.ty, ev.radius, 0xfacc15);
+          this.renderer.spawnSpellBurst(ev.tx, ev.ty, ev.radius, 0xfacc15, "magic_cast");
           this.renderer.spawnNumberParticle(ev.tx, ev.ty, "gold", "⚡ LIMIT!", true);
           break;
         case "sfx":
@@ -2196,7 +2204,9 @@ export class GameController {
         frozen: e.status.frozenTicks > 0,
         poisoned: e.status.poisonTicks > 0,
         shielded: e.status.shieldHp > 0,
-        enlarged: e.status.enlargedTicks > 0
+        enlarged: e.status.enlargedTicks > 0,
+        dizzy: e.status.dizzyTicks > 0,
+        burning: e.status.burnTicks > 0
       });
     }
 
