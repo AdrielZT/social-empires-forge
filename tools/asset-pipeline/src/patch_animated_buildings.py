@@ -22,7 +22,15 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from extract_sprites import max_timeline_len, parse_sprite_timeline, process_one_swf, shelf_pack
+from extract_sprites import (
+    DEFAULT_MAX_ATLAS_DIM,
+    deduplicate_named_images,
+    max_timeline_len,
+    parse_sprite_timeline,
+    process_one_swf,
+    save_atlas_webp,
+    shelf_pack,
+)
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -236,10 +244,13 @@ def export_and_pack_building(sprite_id: str, swf_path: Path, ffdec_jar: Path) ->
             cropped_imgs.append((key, c))
             frame_keys.append(key)
 
-        atlas, rects, scale = shelf_pack(cropped_imgs, padding=2, max_dim=2048)
+        unique_imgs, key_alias = deduplicate_named_images(cropped_imgs)
+        frame_keys = [key_alias[k] for k in frame_keys]
+
+        atlas, rects, scale = shelf_pack(unique_imgs, padding=2, max_dim=DEFAULT_MAX_ATLAS_DIM)
         webp_name = f"{sprite_id}.webp"
         json_name = f"{sprite_id}.atlas.json"
-        atlas.save(SPRITES_OUT / webp_name, "WEBP", quality=82, method=1)
+        save_atlas_webp(atlas, SPRITES_OUT / webp_name)
 
         eff_fps = round(max(6.0, min(20.0, fps / stride)), 1)
         frames_meta = {
@@ -404,7 +415,8 @@ def main() -> None:
                     cur = json.loads(atlas_json.read_text(encoding="utf-8"))
                     cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
                     has_old_ffdec_a = any(k.startswith("a") and k[1:].isdigit() for k in cur_frames)
-                    if cur.get("packScale") is None or len(cur_frames) <= 1 or has_old_ffdec_a:
+                    is_old_2048_downscaled = cur.get("packScale", 1.0) < 0.95 and max(cur.get("atlasWidth", 0), cur.get("atlasHeight", 0)) <= 2048
+                    if cur.get("packScale") is None or len(cur_frames) <= 1 or has_old_ffdec_a or is_old_2048_downscaled:
                         needs_heal = True
                 except Exception:
                     needs_heal = True
@@ -434,7 +446,12 @@ def main() -> None:
                 cur_frames = cur.get("animations", {}).get("f1", {}).get("frames", [])
                 first_meta = cur.get("frames", {}).get(cur_frames[0], {}) if cur_frames else {}
                 too_small = first_meta.get("w", 999) < 150 and sid == "1529_soulMixer"
-                if len(cur_frames) <= 1 or too_small or cur.get("packScale") is None:
+                if (
+                    len(cur_frames) <= 1
+                    or too_small
+                    or cur.get("packScale") is None
+                    or (cur.get("packScale", 1.0) < 0.95 and max(cur.get("atlasWidth", 0), cur.get("atlasHeight", 0)) <= 2048)
+                ):
                     needs_export = True
                 elif cur.get("animMode") != "loop":
                     cur["animMode"] = "loop"

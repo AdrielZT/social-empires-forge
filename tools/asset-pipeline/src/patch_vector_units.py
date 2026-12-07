@@ -6,7 +6,7 @@ to 1 static frame because the actual animation lives inside each root frame's ch
 
 Auto-discovers ALL frozen unit atlases (`len(f6) <= 1 and len(f11) <= 1`), maps every root
 frame `f1..fN` to its animated child DefineSprite, exports unique child sprites via JPEXS FFDec
-in a single FFDec call per SWF, samples cleanly to keep atlases compact (<= 2048px), and updates
+in a single FFDec call per SWF, samples cleanly to keep atlases compact (<= 4096px), and updates
 the generated `.webp`, `.atlas.json`, and `manifest.json`.
 """
 from __future__ import annotations
@@ -24,7 +24,13 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from extract_sprites import parse_sprite_timeline, shelf_pack
+from extract_sprites import (
+    DEFAULT_MAX_ATLAS_DIM,
+    deduplicate_named_images,
+    parse_sprite_timeline,
+    save_atlas_webp,
+    shelf_pack,
+)
 from patch_animated_buildings import (
     ITEMS_JSON_PATH,
     MANIFEST_PATH,
@@ -180,7 +186,8 @@ def discover_frozen_unit_sprites() -> list[str]:
             if is_missing_core:
                 frozen.append(img)
             elif is_vector_unit:
-                if d.get("packScale") is None or not f1_list:
+                is_old_2048_downscaled = d.get("packScale", 1.0) < 0.95 and max(d.get("atlasWidth", 0), d.get("atlasHeight", 0)) <= 2048
+                if d.get("packScale") is None or not f1_list or is_old_2048_downscaled:
                     frozen.append(img)
                 elif f6_list and f1_list[0] in frames and f6_list[0] in frames:
                     f1_max = max(frames[f1_list[0]]["w"], frames[f1_list[0]]["h"])
@@ -351,10 +358,14 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
         if not animations:
             return None
 
-        atlas, rects, scale = shelf_pack(imgs, padding=2, max_dim=2048)
+        unique_imgs, key_alias = deduplicate_named_images(imgs)
+        for anim in animations.values():
+            anim["frames"] = [key_alias[k] for k in anim["frames"]]
+
+        atlas, rects, scale = shelf_pack(unique_imgs, padding=2, max_dim=DEFAULT_MAX_ATLAS_DIM)
         webp_name = f"{sprite_id}.webp"
         json_name = f"{sprite_id}.atlas.json"
-        atlas.save(SPRITES_OUT / webp_name, "WEBP", quality=80, method=1)
+        save_atlas_webp(atlas, SPRITES_OUT / webp_name)
 
         eff_fps = round(max(8.0, min(18.0, fps * 0.55)), 1)
         frames_meta = {
@@ -383,7 +394,7 @@ def export_and_pack_unit(sprite_id: str, swf_path: Path, ffdec_jar: Path) -> dic
         return {
             "id": sprite_id,
             "clips": len(animations),
-            "frames": len(imgs),
+            "frames": len(unique_imgs),
             "f6": len(animations.get("f6", {}).get("frames", [])),
             "f11": len(animations.get("f11", {}).get("frames", [])),
             "bytes": (SPRITES_OUT / webp_name).stat().st_size,
