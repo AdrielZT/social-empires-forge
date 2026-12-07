@@ -1,5 +1,94 @@
 import { MUSIC_TRACK_FILES, type MusicTrackId } from "./tracks.js";
 
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface AudioPreferences {
+  musicEnabled: boolean;
+  sfxEnabled: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+}
+
+export interface AudioManagerOptions {
+  storage?: StorageLike | null;
+}
+
+export const AUDIO_PREFS_STORAGE_KEY = "sef_audio_prefs_v1";
+
+export const DEFAULT_AUDIO_PREFERENCES: Readonly<AudioPreferences> = {
+  musicEnabled: true,
+  sfxEnabled: true,
+  musicVolume: 0.45,
+  sfxVolume: 0.7
+};
+
+function clampVolume(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function resolveStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage === null) return null;
+  if (storage !== undefined) return storage;
+  try {
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  return null;
+}
+
+export function loadAudioPreferences(storage?: StorageLike | null): AudioPreferences {
+  const defaults: AudioPreferences = { ...DEFAULT_AUDIO_PREFERENCES };
+  const target = resolveStorage(storage);
+  if (!target) return defaults;
+
+  try {
+    const raw = target.getItem(AUDIO_PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
+    const record = parsed as Record<string, unknown>;
+
+    return {
+      musicEnabled: typeof record.musicEnabled === "boolean" ? record.musicEnabled : defaults.musicEnabled,
+      sfxEnabled: typeof record.sfxEnabled === "boolean" ? record.sfxEnabled : defaults.sfxEnabled,
+      musicVolume:
+        typeof record.musicVolume === "number" && Number.isFinite(record.musicVolume)
+          ? clampVolume(record.musicVolume)
+          : defaults.musicVolume,
+      sfxVolume:
+        typeof record.sfxVolume === "number" && Number.isFinite(record.sfxVolume)
+          ? clampVolume(record.sfxVolume)
+          : defaults.sfxVolume
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveAudioPreferences(prefs: AudioPreferences, storage?: StorageLike | null): void {
+  const target = resolveStorage(storage);
+  if (!target) return;
+
+  const sanitized: AudioPreferences = {
+    musicEnabled: Boolean(prefs.musicEnabled),
+    sfxEnabled: Boolean(prefs.sfxEnabled),
+    musicVolume: Number.isFinite(prefs.musicVolume) ? clampVolume(prefs.musicVolume) : DEFAULT_AUDIO_PREFERENCES.musicVolume,
+    sfxVolume: Number.isFinite(prefs.sfxVolume) ? clampVolume(prefs.sfxVolume) : DEFAULT_AUDIO_PREFERENCES.sfxVolume
+  };
+
+  try {
+    target.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}
+
 export interface AudioState {
   musicEnabled: boolean;
   sfxEnabled: boolean;
@@ -13,21 +102,45 @@ export class AudioManager {
   private sfxGain: GainNode | null = null;
   private readonly sfxBuffers = new Map<string, AudioBuffer>();
   private readonly sfxLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly sfxMissing = new Set<string>();
   private readonly sfxLastPlayed = new Map<string, number>();
   private readonly sfxActiveVoices = new Map<string, number>();
 
   private currentAudioEl: HTMLAudioElement | null = null;
   private currentTrack: MusicTrackId | null = null;
-  private musicEnabled = true;
-  private sfxEnabled = true;
-  private musicVolume = 0.45;
-  private sfxVolume = 0.7;
+  private musicEnabled: boolean;
+  private sfxEnabled: boolean;
+  private musicVolume: number;
+  private sfxVolume: number;
   private readonly baseUrl: string;
+  private readonly storage: StorageLike | null | undefined;
   private readonly maxConcurrentPerSfx = 4;
   private readonly minRepeatIntervalMs = 45;
 
-  constructor(baseUrl = "/assets/audio") {
+  constructor(baseUrl = "/assets/audio", options?: AudioManagerOptions) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
+    this.storage = options?.storage;
+    const prefs = loadAudioPreferences(this.storage);
+    this.musicEnabled = prefs.musicEnabled;
+    this.sfxEnabled = prefs.sfxEnabled;
+    this.musicVolume = prefs.musicVolume;
+    this.sfxVolume = prefs.sfxVolume;
+  }
+
+  private persistPreferences(): void {
+    saveAudioPreferences(
+      {
+        musicEnabled: this.musicEnabled,
+        sfxEnabled: this.sfxEnabled,
+        musicVolume: this.musicVolume,
+        sfxVolume: this.sfxVolume
+      },
+      this.storage
+    );
+  }
+
+  isSfxMissing(name: string): boolean {
+    return this.sfxMissing.has(name);
   }
 
   unlock(): void {
@@ -69,6 +182,7 @@ export class AudioManager {
         this.currentAudioEl.pause();
       }
     }
+    this.persistPreferences();
   }
 
   setSfxEnabled(enabled: boolean): void {
@@ -76,20 +190,25 @@ export class AudioManager {
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setValueAtTime(enabled ? this.sfxVolume : 0, this.ctx.currentTime);
     }
+    this.persistPreferences();
   }
 
   setMusicVolume(volume: number): void {
-    this.musicVolume = Math.max(0, Math.min(1, volume));
+    if (!Number.isFinite(volume)) return;
+    this.musicVolume = clampVolume(volume);
     if (this.currentAudioEl && this.musicEnabled) {
       this.currentAudioEl.volume = this.musicVolume;
     }
+    this.persistPreferences();
   }
 
   setSfxVolume(volume: number): void {
-    this.sfxVolume = Math.max(0, Math.min(1, volume));
+    if (!Number.isFinite(volume)) return;
+    this.sfxVolume = clampVolume(volume);
     if (this.sfxGain && this.ctx && this.sfxEnabled) {
       this.sfxGain.gain.setValueAtTime(this.sfxVolume, this.ctx.currentTime);
     }
+    this.persistPreferences();
   }
 
   playMusic(trackId: MusicTrackId, fadeMs = 800): void {
@@ -132,7 +251,7 @@ export class AudioManager {
   }
 
   async playSfx(name: string, volumeScale = 1): Promise<void> {
-    if (!this.sfxEnabled || typeof window === "undefined") return;
+    if (!this.sfxEnabled || typeof window === "undefined" || this.sfxMissing.has(name)) return;
     this.unlock();
     if (!this.ctx || !this.sfxGain) return;
 
@@ -163,6 +282,7 @@ export class AudioManager {
   }
 
   private async loadSfxBuffer(name: string): Promise<AudioBuffer | null> {
+    if (this.sfxMissing.has(name)) return null;
     const cached = this.sfxBuffers.get(name);
     if (cached) return cached;
     const inflight = this.sfxLoading.get(name);
@@ -172,7 +292,12 @@ export class AudioManager {
       try {
         if (!this.ctx) return null;
         const res = await fetch(`${this.baseUrl}/sfx/${encodeURIComponent(name)}.mp3`);
-        if (!res.ok) return null;
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 410) {
+            this.sfxMissing.add(name);
+          }
+          return null;
+        }
         const arr = await res.arrayBuffer();
         const decoded = await this.ctx.decodeAudioData(arr);
         this.sfxBuffers.set(name, decoded);
@@ -195,10 +320,15 @@ export class AudioManager {
     durationMs: number,
     onDone?: () => void
   ): void {
+    if (durationMs <= 0 || typeof requestAnimationFrame !== "function") {
+      el.volume = clampVolume(to);
+      onDone?.();
+      return;
+    }
     const start = performance.now();
     const step = (ts: number) => {
       const p = durationMs <= 0 ? 1 : Math.min(1, (ts - start) / durationMs);
-      el.volume = Math.max(0, Math.min(1, from + (to - from) * p));
+      el.volume = clampVolume(from + (to - from) * p);
       if (p < 1) {
         requestAnimationFrame(step);
       } else {

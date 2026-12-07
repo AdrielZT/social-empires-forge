@@ -39,7 +39,7 @@ import {
   type RenderEntityData,
   type RenderProjectileData
 } from "@sef/engine-render";
-import { AudioManager, SFX_NAMES } from "@sef/engine-audio";
+import { AudioManager, SFX_NAMES, resolveContextualMusicTrack, type MusicTrackId } from "@sef/engine-audio";
 import { gameApi } from "../api/gameApi.js";
 import { assetsBaseUrl, audioBaseUrl } from "../api/paths.js";
 import {
@@ -50,6 +50,7 @@ import {
 import { resolveSpecialBuildingInterior } from "./specialBuildingInteriors.js";
 
 const WILD_NEUTRAL_SUBCATS = new Set([74, 75, 125, 126, 127, 128, 811]);
+const VILLAGE_COMBAT_MUSIC_HOLD_MS = 6000;
 const ALL_BIOME_SKINS: TerrainSkin[] = [
   "terreno",
   "terrenodesierto",
@@ -157,6 +158,8 @@ export class GameController {
   private lastGroupRecallAt = 0;
   private idleVillagerCycleIdx = 0;
   private lastCursor = "";
+  private activeMapIndex = 0;
+  private lastVillageCombatAt = 0;
   private readonly keyHandler: (e: KeyboardEvent) => void;
 
   constructor(hostEl: HTMLElement) {
@@ -220,15 +223,46 @@ export class GameController {
     return { tx: Math.min(98, originTx + 1), ty: Math.min(98, originTy + 1) };
   }
 
-  loadPersistentVillage(save: SaveFile): void {
+  private applyContextualMusic(track: MusicTrackId, fadeMs = 600, forcePlay = false): void {
     const store = useGameStore.getState();
+    if (store.activeMusic !== track) {
+      store.setActiveMusic(track);
+    }
+    if (forcePlay || this.audio.getState().currentTrack !== null) {
+      this.audio.playMusic(track, fadeMs);
+    }
+  }
+
+  private syncVillageAmbientMusic(nowMs: number): void {
+    const store = useGameStore.getState();
+    if (store.playMode !== "village") return;
+    if (this.lastVillageCombatAt > 0) {
+      if (nowMs - this.lastVillageCombatAt < VILLAGE_COMBAT_MUSIC_HOLD_MS) {
+        return;
+      }
+      this.lastVillageCombatAt = 0;
+    }
+    const activeMap = store.activeSave?.maps[this.activeMapIndex] ?? store.activeSave?.maps[0];
+    const desired = resolveContextualMusicTrack({
+      mode: "village",
+      biome: store.activeBiome,
+      mapRace: activeMap?.race
+    });
+    if (store.activeMusic !== desired) {
+      this.applyContextualMusic(desired, 800, false);
+    }
+  }
+
+  loadPersistentVillage(save: SaveFile, activeMapIndex = 0): void {
+    const store = useGameStore.getState();
+    this.activeMapIndex = activeMapIndex;
+    this.lastVillageCombatAt = 0;
     store.setActiveSave(save);
     store.setPlayMode("village");
     store.setVisitingNeighbor(null);
     store.setBattleStatus(null);
     store.setSelection([], null);
     store.setControlGroups({});
-    store.setActiveMusic("village");
     this.renderer.setBoxSelectDefault(store.cursorTool === "box_select");
 
     this.renderer.clearEntities();
@@ -236,11 +270,11 @@ export class GameController {
     this.battle = new BattleEngine(this.grid, store.itemsById, store.behaviorsById);
     this.collectedCooldownUntil.clear();
 
-    const map0 = save.maps[0];
+    const activeMap = save.maps[activeMapIndex] ?? save.maps[0];
     const ownedExps = new Set(useGameStore.getState().expansions);
     const preloadNames = new Set<string>();
-    if (map0) {
-      map0.items.forEach((tuple) => {
+    if (activeMap) {
+      activeMap.items.forEach((tuple) => {
         const [itemId, tx, ty, orientation, , , garrison] = tuple;
         const def = store.itemsById.get(itemId);
         if (!def || !def.imgName) return;
@@ -277,6 +311,16 @@ export class GameController {
         }
       });
     }
+
+    const mapBiome = activeMap
+      ? (ALL_BIOME_SKINS[activeMap.skin] ?? useGameStore.getState().activeBiome)
+      : useGameStore.getState().activeBiome;
+    const ambientTrack = resolveContextualMusicTrack({
+      mode: "village",
+      biome: mapBiome,
+      mapRace: activeMap?.race
+    });
+    this.applyContextualMusic(ambientTrack, 600, false);
 
     this.renderer.setOwnedExpansions(useGameStore.getState().expansions);
     void this.renderer.setBiome(useGameStore.getState().activeBiome);
@@ -589,7 +633,7 @@ export class GameController {
    * Launches any of the 36 Campaign Quests, Arthur maps, or PvP rival maps
    * by deploying the player's living army onto the target battlefield.
    */
-  async startBattleMap(mapKey: string, mode: "quest" | "pvp", title: string): Promise<void> {
+  async startBattleMap(mapKey: string, mode: "quest" | "pvp", title: string, activeMapIndex = 0): Promise<void> {
     const store = useGameStore.getState();
     const save = store.activeSave;
     if (!save) return;
@@ -600,27 +644,28 @@ export class GameController {
     } else {
       enemySave = await gameApi.fetchMap(mapKey);
     }
-    if (!enemySave || !enemySave.maps[0]) {
+    const enemyMap = enemySave?.maps[activeMapIndex] ?? enemySave?.maps[0];
+    if (!enemySave || !enemyMap) {
       this.notify(store.locale === "es" ? "No se pudo cargar el mapa" : "Failed to load battle map");
       return;
     }
 
+    this.lastVillageCombatAt = 0;
     store.setActiveModal(null);
     store.setVisitingNeighbor(null);
     store.setPlayMode(mode);
     store.setSelection([], null);
     store.setControlGroups({});
-    store.setActiveMusic(mode === "pvp" ? "assault" : "quest");
-    this.audio.playMusic(mode === "pvp" ? "assault" : "quest", 600);
     this.renderer.setBoxSelectDefault(true);
 
     this.renderer.clearEntities();
     this.grid = new OccupancyGrid();
     this.battle = new BattleEngine(this.grid, store.itemsById, store.behaviorsById);
 
-    const enemyMap = enemySave.maps[0];
     const preloadNames = new Set<string>();
     let enemiesCount = 0;
+    let trollEnemyCount = 0;
+    let navalItemCount = 0;
     let sumEx = 0;
     let sumEy = 0;
     let combatPts = 0;
@@ -628,11 +673,28 @@ export class GameController {
       const [itemId, tx, ty, orientation] = tuple;
       const def = store.itemsById.get(itemId);
       if (!def || !def.imgName) continue;
+      const lowerName = def.name.toLowerCase();
+      const lowerImg = def.imgName.toLowerCase();
+      if (
+        lowerName.includes("ship") ||
+        lowerName.includes("barco") ||
+        lowerName.includes("pirate") ||
+        lowerName.includes("atlantis") ||
+        lowerImg.includes("ship") ||
+        lowerImg.includes("barco") ||
+        lowerImg.includes("pirate") ||
+        lowerImg.includes("atlantis")
+      ) {
+        navalItemCount += 1;
+      }
       const isCombatEnemy = def.type === "u" || def.attack > 0 || def.subcatFunctional === 112;
       const team = isCombatEnemy ? "enemy" : "neutral";
       const ent = this.battle.spawnFromItem(itemId, tx, ty, team, def.type === "u" ? 4 : orientation);
       if (ent && isCombatEnemy) {
         enemiesCount += 1;
+        if (def.race === "t") {
+          trollEnemyCount += 1;
+        }
         sumEx += tx;
         sumEy += ty;
         combatPts += 1;
@@ -646,7 +708,7 @@ export class GameController {
     const deployBaseTx = Math.max(8, Math.min(84, campTx + 6));
     const deployBaseTy = Math.max(8, Math.min(84, campTy + 4));
 
-    const playerMap = save.maps[0];
+    const playerMap = save.maps[activeMapIndex] ?? save.maps[0];
     const armyIds: number[] = [];
     if (playerMap) {
       for (const tuple of playerMap.items) {
@@ -679,10 +741,18 @@ export class GameController {
       mode === "quest" ? allExps : enemyMap.expansions.length > 0 ? enemyMap.expansions : allExps,
       false
     );
-    const skins: TerrainSkin[] = ["terreno", "terrenodesierto", "terrenohielo", "terrenomar2", "terrenomineral", "terrenonubes", "terrenoselva", "islandbigboss3"];
-    const biome = skins[enemyMap.skin] ?? "terreno";
+    const biome = ALL_BIOME_SKINS[enemyMap.skin] ?? "terreno";
     store.setActiveBiome(biome);
     void this.renderer.setBiome(biome);
+    const battleTrack = resolveContextualMusicTrack({
+      mode,
+      biome,
+      mapRace: enemyMap.race,
+      trollEnemyCount,
+      totalCombatEnemies: enemiesCount,
+      navalItemCount
+    });
+    this.applyContextualMusic(battleTrack, 600, true);
     this.renderer.camera.centerOnTile(Math.round((campTx + deployBaseTx) * 0.5), Math.round((campTy + deployBaseTy) * 0.5));
 
     store.setBattleStatus({
@@ -712,18 +782,19 @@ export class GameController {
     );
   }
 
-  startSurvivalArena(mapId: number): void {
+  startSurvivalArena(mapId: number, activeMapIndex = 0): void {
     const store = useGameStore.getState();
     const save = store.activeSave;
     const arena = SURVIVAL_BIOMES.find((b) => b.id === mapId) ?? SURVIVAL_BIOMES[0]!;
     if (!save) return;
 
+    this.lastVillageCombatAt = 0;
     store.setActiveModal(null);
     store.setPlayMode("survival");
     store.setControlGroups({});
     store.setActiveBiome(arena.biome);
-    store.setActiveMusic("survival");
-    this.audio.playMusic("survival", 600);
+    const survivalTrack = resolveContextualMusicTrack({ mode: "survival", biome: arena.biome });
+    this.applyContextualMusic(survivalTrack, 600, true);
     this.renderer.setBoxSelectDefault(true);
 
     this.renderer.clearEntities();
@@ -732,8 +803,9 @@ export class GameController {
     this.survivalWaveTimer = 0;
 
     // Deploy player's best units at center of arena
+    const playerMap = save.maps[activeMapIndex] ?? save.maps[0];
     const armyIds: number[] = [];
-    for (const tuple of save.maps[0]?.items ?? []) {
+    for (const tuple of playerMap?.items ?? []) {
       const def = store.itemsById.get(tuple[0]);
       if (def && def.type === "u" && def.attack > 0 && def.race !== "t") armyIds.push(def.id);
     }
@@ -812,18 +884,21 @@ export class GameController {
     }
     const latest = useGameStore.getState().activeSave;
     if (latest) {
-      this.loadPersistentVillage(latest);
-      this.audio.playMusic("village", 600);
+      this.loadPersistentVillage(latest, this.activeMapIndex);
+      this.audio.playMusic(useGameStore.getState().activeMusic, 600);
     }
   }
 
-  async visitNeighbor(neighbor: {
-    id: string;
-    name: string;
-    level: number;
-    mapKey: string;
-    isKing: boolean;
-  }): Promise<void> {
+  async visitNeighbor(
+    neighbor: {
+      id: string;
+      name: string;
+      level: number;
+      mapKey: string;
+      isKing: boolean;
+    },
+    activeMapIndex = 0
+  ): Promise<void> {
     const store = useGameStore.getState();
     let targetSave: SaveFile | null = null;
     if (neighbor.mapKey.startsWith("save:")) {
@@ -832,11 +907,13 @@ export class GameController {
     } else {
       targetSave = await gameApi.fetchMap(neighbor.mapKey);
     }
-    if (!targetSave || !targetSave.maps[0]) {
+    const targetMap = targetSave?.maps[activeMapIndex] ?? targetSave?.maps[0];
+    if (!targetSave || !targetMap) {
       this.notify(store.locale === "es" ? "No se pudo cargar el imperio vecino" : "Failed to load neighbor empire");
       return;
     }
 
+    this.lastVillageCombatAt = 0;
     store.setActiveModal(null);
     store.setCursorTool("normal");
     store.setSelection([], null);
@@ -852,9 +929,8 @@ export class GameController {
     this.grid = new OccupancyGrid();
     this.battle = new BattleEngine(this.grid, store.itemsById, store.behaviorsById);
 
-    const map0 = targetSave.maps[0];
     const preloadNames = new Set<string>();
-    for (const tuple of map0.items) {
+    for (const tuple of targetMap.items) {
       const [itemId, tx, ty, orientation, , , garrison] = tuple;
       const def = store.itemsById.get(itemId);
       if (!def || !def.imgName) continue;
@@ -875,11 +951,17 @@ export class GameController {
       }
     }
 
-    const exps = map0.expansions.length > 0 ? map0.expansions : [13];
+    const exps = targetMap.expansions.length > 0 ? targetMap.expansions : [13];
     this.renderer.setOwnedExpansions(exps, false);
-    const biome = ALL_BIOME_SKINS[map0.skin] ?? "terreno";
+    const biome = ALL_BIOME_SKINS[targetMap.skin] ?? "terreno";
     store.setActiveBiome(biome);
     void this.renderer.setBiome(biome);
+    const visitTrack = resolveContextualMusicTrack({
+      mode: "visit",
+      biome,
+      mapRace: targetMap.race
+    });
+    this.applyContextualMusic(visitTrack, 600, true);
     this.renderer.camera.centerOnTile(50, 50);
     this.syncRendererSnapshot(1);
     void this.renderer.preloadSprites(preloadNames);
@@ -894,8 +976,8 @@ export class GameController {
   returnFromVisit(): void {
     const latest = useGameStore.getState().activeSave;
     if (latest) {
-      this.loadPersistentVillage(latest);
-      this.audio.playMusic("village", 600);
+      this.loadPersistentVillage(latest, this.activeMapIndex);
+      this.audio.playMusic(useGameStore.getState().activeMusic, 600);
     }
   }
 
@@ -1785,6 +1867,7 @@ export class GameController {
       this.lastHudSyncAt = now;
       useGameStore.getState().setMetrics(this.renderer.getMetrics());
       this.refreshSelectedSummary();
+      this.syncVillageAmbientMusic(now);
     }
 
     // Periodic check (every 5s) for completed 3h stone/gold regeneration craters
@@ -1816,6 +1899,13 @@ export class GameController {
     for (const ev of events) {
       switch (ev.type) {
         case "damage": {
+          if (store.playMode === "village" && ev.amount > 0) {
+            this.lastVillageCombatAt = performance.now();
+            const combatTrack = resolveContextualMusicTrack({ mode: "village", inCombat: true });
+            if (store.activeMusic !== combatTrack) {
+              this.applyContextualMusic(combatTrack, 600, true);
+            }
+          }
           if (!ev.throttled && ev.amount > 0) {
             const kind: NumberParticleKind = ev.targetTeam === "player" ? "damage_self" : "damage_enemy";
             this.renderer.spawnNumberParticle(

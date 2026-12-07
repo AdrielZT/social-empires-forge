@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { CostType, GameItem, GoalDef, LevelDef, Locale, MagicSpellDef, SaveFile, TerrainSkin } from "@sef/shared-types";
 import type { RendererMetrics } from "@sef/engine-render";
-import type { MusicTrackId } from "@sef/engine-audio";
+import { loadAudioPreferences, type MusicTrackId } from "@sef/engine-audio";
 import type { StanceMode, UnitBehaviorProfile } from "@sef/engine-sim";
 import { gameApi, type ExpansionPriceEntry } from "../api/gameApi.js";
 
@@ -138,6 +138,8 @@ function readInitialAdminMode(): boolean {
     return false;
   }
 }
+
+const initialAudioPrefs = loadAudioPreferences();
 
 interface GameStoreState {
   locale: Locale;
@@ -303,8 +305,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   cursorTool: "normal",
   activeBiome: "terreno",
   activeMusic: "village",
-  musicEnabled: true,
-  sfxEnabled: true,
+  musicEnabled: initialAudioPrefs.musicEnabled,
+  sfxEnabled: initialAudioPrefs.sfxEnabled,
   showGrid: false,
   boxSelectInVillage: false,
   activeModal: null,
