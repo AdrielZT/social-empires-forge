@@ -19,9 +19,11 @@ import {
   SUBCAT_BUILDING_FARM,
   SUBCAT_BUILDING_MILL,
   SUBCAT_BUILDING_MINE,
+  SUBCAT_BUILDING_RANCH,
   SUBCAT_BUILDING_TOWNHALL,
   SUBCAT_RESOURCE_GOLD,
   SUBCAT_RESOURCE_STONE,
+  SUBCAT_RESOURCE_TREE,
   computeProducerYield,
   computeSellRefund,
   getMatchingAnimalBuildingIds,
@@ -34,6 +36,7 @@ import {
 } from "@sef/engine-sim";
 import {
   IsoRenderer,
+  type BuildingAnimMode,
   type ClickModifiers,
   type NumberParticleKind,
   type RenderEntityData,
@@ -2259,6 +2262,12 @@ export class GameController {
     for (const e of this.battle.entities.values()) {
       if (!e.alive && e.dyingTicks <= 0) continue;
       const prod = e.type === "b" ? this.getBuildingProductionInfo(e, nowSec) : null;
+      let animMode: BuildingAnimMode | undefined;
+      if (e.type === "b") {
+        if (e.subcatFunctional === SUBCAT_BUILDING_FARM) animMode = "farm";
+        else if (e.subcatFunctional === SUBCAT_RESOURCE_TREE) animMode = "tree";
+        else if (e.subcatFunctional === SUBCAT_BUILDING_RANCH) animMode = "ranch";
+      }
       renderList.push({
         uid: e.uid,
         itemId: e.itemId,
@@ -2276,7 +2285,8 @@ export class GameController {
         animSeq: e.animSeq,
         velocity: e.velocity,
         speed2x: e.status.speed2xTicks > 0,
-        subcatFunctional: e.subcatFunctional,
+        animMode,
+        groundLayer: e.type === "b" && e.subcatFunctional === SUBCAT_BUILDING_FARM,
         hp: e.hp,
         maxHp: e.maxHp,
         flying: e.flying,

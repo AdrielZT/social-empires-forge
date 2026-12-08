@@ -13,7 +13,9 @@ import {
   directionFrame,
   directionScaleX,
   getExpansionDiamond,
+  resolveBuildingAnimMode,
   resolveSpellAtlasFrames,
+  type BuildingAnimMode,
   type LoadedSpriteAtlas,
   type RenderEntityData
 } from "./index.js";
@@ -225,7 +227,7 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     }
   });
 
-  it("renders biome trees with fixed biome frames even when atlas animMode is loop, while keeping true loop buildings animated", () => {
+  it("renders biome trees with fixed biome frames via entity or atlas animMode, while keeping true loop buildings animated", () => {
     const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
     const renderer = new IsoRenderer(hostEl);
     const internal = renderer as unknown as {
@@ -241,7 +243,7 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
       updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
     };
 
-    const makeAtlas = (id: string, animMode: "loop" | "tree"): LoadedSpriteAtlas => {
+    const makeAtlas = (id: string, animMode?: BuildingAnimMode): LoadedSpriteAtlas => {
       const frameKeys = ["k0", "k1", "k2", "k3", "k4", "k5"];
       const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
       const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
@@ -259,7 +261,7 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
           atlasWidth: 256,
           atlasHeight: 256,
           rootFrames: 1,
-          animMode,
+          ...(animMode !== undefined ? { animMode } : {}),
           frames,
           animations: { f1: { frames: frameKeys, loop: true } }
         },
@@ -284,17 +286,15 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
       hp: 100,
       maxHp: 100,
       flying: false,
-      subcatFunctional: 125,
       biomeIndex: 2,
       ...overrides
     });
 
-    const treeEntity = baseEntity({ uid: 101, itemId: 19, imgName: "arbol1", subcatFunctional: 125, biomeIndex: 2 });
+    const treeEntity = baseEntity({ uid: 101, itemId: 19, imgName: "arbol1", animMode: "tree", biomeIndex: 2 });
     const sharedDecoTree = baseEntity({
       uid: 102,
       itemId: 1208,
       imgName: "arbol1",
-      subcatFunctional: 811,
       biomeIndex: 3
     });
     const animatedTreeDeco = baseEntity({
@@ -302,12 +302,12 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
       itemId: 438,
       imgName: "arbolvidaelfo",
       name: "Elf Life Tree",
-      subcatFunctional: 411,
       biomeIndex: 0
     });
 
     renderer.setEntities([treeEntity, sharedDecoTree, animatedTreeDeco]);
 
+    // Entity animMode="tree" takes precedence even if an atlas carried animMode="loop"
     const treeVis = internal.visuals.get(101)!;
     treeVis.atlas = makeAtlas("arbol1", "loop");
     for (let i = 0; i < 6; i++) {
@@ -318,8 +318,9 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     internal.updateSpriteAnimation(treeVis, 0.25);
     expect(treeVis.lastFrameKey).toBe("k0:1:1.00");
 
+    // Shared decorative tree with no entity animMode obeys atlas.meta.animMode="tree" (no hardcoded sprite names)
     const sharedVis = internal.visuals.get(102)!;
-    sharedVis.atlas = makeAtlas("arbol1", "loop");
+    sharedVis.atlas = makeAtlas("arbol1", "tree");
     for (let i = 0; i < 6; i++) {
       internal.updateSpriteAnimation(sharedVis, 0.25);
       expect(sharedVis.lastFrameKey).toBe("k3:1:1.00");
@@ -679,6 +680,397 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     renderer.setEntities([{ ...baseUnit, frozen: false, burning: false, dizzy: false }]);
     expect(vis.sprite.tint).toBe(0xffffff);
     expect(vis.statusOverlay.visible).toBe(false);
+
+    renderer.destroy();
+  });
+
+  it("resolves building animMode with precedence data.animMode > atlas.animMode > buildingVisualState=loop", () => {
+    expect(resolveBuildingAnimMode({}, undefined)).toBeUndefined();
+    expect(resolveBuildingAnimMode({ buildingVisualState: "idle" }, undefined)).toBeUndefined();
+    expect(resolveBuildingAnimMode({ buildingVisualState: "loop" }, undefined)).toBe("loop");
+    expect(resolveBuildingAnimMode({ buildingVisualState: "loop" }, "tree")).toBe("tree");
+    expect(resolveBuildingAnimMode({ animMode: "farm", buildingVisualState: "loop" }, "loop")).toBe("farm");
+    expect(resolveBuildingAnimMode({ animMode: "static", buildingVisualState: "loop" }, "loop")).toBe("static");
+  });
+
+  it("drives 45-frame farm timeline via entity animMode (thematic farms without atlas tag) or atlas animMode", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          animElapsed: number;
+          lastFrameKey: string;
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+    };
+
+    const makeFarmAtlas = (id: string, animMode?: BuildingAnimMode): LoadedSpriteAtlas => {
+      const frameKeys = Array.from({ length: 45 }, (_, i) => `k${i}`);
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      for (const fk of frameKeys) {
+        const rect = { x: 0, y: 0, w: 108, h: 80, anchorX: 54, anchorY: 60 };
+        frames[fk] = rect;
+        textures.set(fk, { texture: Texture.EMPTY, rect });
+      }
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 512,
+          atlasHeight: 512,
+          rootFrames: 1,
+          ...(animMode !== undefined ? { animMode } : {}),
+          frames,
+          animations: { f1: { frames: frameKeys, loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const thematicFarm: RenderEntityData = {
+      uid: 401,
+      itemId: 1220,
+      imgName: "1220_angelfarm",
+      name: "Celestial Field",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width: 3,
+      height: 3,
+      orientation: 0,
+      animState: 0,
+      animMode: "farm",
+      groundLayer: true,
+      buildingVisualState: "idle",
+      hp: 200,
+      maxHp: 200,
+      flying: false
+    };
+    const taggedFarm: RenderEntityData = {
+      ...thematicFarm,
+      uid: 402,
+      itemId: 10,
+      imgName: "granja3",
+      name: "Farm Land",
+      animMode: undefined,
+      buildingVisualState: "ready_female"
+    };
+
+    renderer.setEntities([thematicFarm, taggedFarm]);
+
+    const visThematic = internal.visuals.get(401)!;
+    visThematic.atlas = makeFarmAtlas("1220_angelfarm"); // No atlas animMode in v5
+    internal.updateSpriteAnimation(visThematic, 0);
+    expect(visThematic.lastFrameKey).toBe("k0:1:1.00");
+
+    visThematic.data = { ...visThematic.data, buildingVisualState: "working_male" };
+    visThematic.animElapsed = 0;
+    internal.updateSpriteAnimation(visThematic, 0.25);
+    const maleIdx = Number(visThematic.lastFrameKey.split(":")[0]!.slice(1));
+    expect(maleIdx).toBeGreaterThanOrEqual(1);
+    expect(maleIdx).toBeLessThanOrEqual(20);
+
+    visThematic.data = { ...visThematic.data, buildingVisualState: "working_female" };
+    visThematic.animElapsed = 0;
+    internal.updateSpriteAnimation(visThematic, 0.25);
+    const femaleIdx = Number(visThematic.lastFrameKey.split(":")[0]!.slice(1));
+    expect(femaleIdx).toBeGreaterThanOrEqual(21);
+    expect(femaleIdx).toBeLessThanOrEqual(42);
+
+    visThematic.data = { ...visThematic.data, buildingVisualState: "ready_male" };
+    internal.updateSpriteAnimation(visThematic, 0);
+    expect(visThematic.lastFrameKey).toBe("k43:1:1.00");
+
+    visThematic.data = { ...visThematic.data, buildingVisualState: "ready_female" };
+    internal.updateSpriteAnimation(visThematic, 0);
+    expect(visThematic.lastFrameKey).toBe("k44:1:1.00");
+
+    const visTagged = internal.visuals.get(402)!;
+    visTagged.atlas = makeFarmAtlas("granja3", "farm");
+    internal.updateSpriteAnimation(visTagged, 0);
+    expect(visTagged.lastFrameKey).toBe("k44:1:1.00");
+
+    renderer.destroy();
+  });
+
+  it("applies -20000 groundLayer zIndex offset to farms and groundLayer buildings (including on async atlas load)", async () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    renderer.camera.centerOnTile(50, 50);
+
+    const internal = renderer as unknown as {
+      visuals: Map<number, { container: { zIndex: number } }>;
+      onRenderFrame: () => void;
+    };
+
+    const makeSimpleAtlas = (id: string, animMode?: BuildingAnimMode): LoadedSpriteAtlas => {
+      const rect = { x: 0, y: 0, w: 108, h: 80, anchorX: 54, anchorY: 60 };
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 128,
+          atlasHeight: 128,
+          rootFrames: 1,
+          ...(animMode !== undefined ? { animMode } : {}),
+          frames: { k0: rect },
+          animations: { f1: { frames: ["k0"], loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures: new Map([["k0", { texture: Texture.EMPTY, rect }]]),
+        lastUsedAt: 0
+      };
+    };
+
+    const unit: RenderEntityData = {
+      uid: 501,
+      itemId: 508,
+      imgName: "arquero",
+      name: "Archer",
+      type: "u",
+      tx: 50,
+      ty: 50,
+      width: 1,
+      height: 1,
+      orientation: 1,
+      animState: 0,
+      hp: 100,
+      maxHp: 100,
+      flying: false
+    };
+    const normalBuilding: RenderEntityData = {
+      ...unit,
+      uid: 502,
+      itemId: 26,
+      imgName: "ayuntamiento",
+      name: "Town Hall",
+      type: "b",
+      orientation: 0
+    };
+    const groundFarm: RenderEntityData = {
+      ...normalBuilding,
+      uid: 503,
+      itemId: 1220,
+      imgName: "1220_angelfarm",
+      name: "Celestial Field",
+      animMode: "farm",
+      groundLayer: true
+    };
+    const asyncAtlasFarm: RenderEntityData = {
+      ...normalBuilding,
+      uid: 504,
+      itemId: 10,
+      imgName: "granja3_async",
+      name: "Async Farm"
+    };
+
+    const loadSpy = vi
+      .spyOn(renderer.atlasLoader, "load")
+      .mockImplementation(async (id) => (id === "granja3_async" ? makeSimpleAtlas(id, "farm") : null));
+
+    renderer.setEntities([unit, normalBuilding, groundFarm, asyncAtlasFarm]);
+
+    const unitZ = internal.visuals.get(501)!.container.zIndex;
+    const normalZ = internal.visuals.get(502)!.container.zIndex;
+    const farmZ = internal.visuals.get(503)!.container.zIndex;
+    const asyncFarmVis = internal.visuals.get(504)!;
+
+    expect(normalZ).toBeGreaterThan(0);
+    expect(farmZ).toBeLessThan(unitZ);
+    expect(normalZ - farmZ).toBeCloseTo(20000, 5);
+    expect(asyncFarmVis.container.zIndex).toBe(normalZ);
+
+    // Trigger atlas loading in onRenderFrame and confirm zIndex updates once farm atlas resolves
+    internal.onRenderFrame();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadSpy).toHaveBeenCalledWith("granja3_async");
+    expect(asyncFarmVis.container.zIndex).toBeLessThan(unitZ);
+    expect(normalZ - asyncFarmVis.container.zIndex).toBeCloseTo(20000, 5);
+
+    renderer.destroy();
+  });
+
+  it("selects ranch frames by clamped garrisonCount via entity or atlas animMode", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          lastFrameKey: string;
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+    };
+
+    const makeRanchAtlas = (id: string, animMode?: BuildingAnimMode): LoadedSpriteAtlas => {
+      const frameKeys = ["r0", "r1", "r2", "r3"];
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      for (const fk of frameKeys) {
+        const rect = { x: 0, y: 0, w: 120, h: 100, anchorX: 60, anchorY: 80 };
+        frames[fk] = rect;
+        textures.set(fk, { texture: Texture.EMPTY, rect });
+      }
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 256,
+          atlasHeight: 256,
+          rootFrames: 1,
+          ...(animMode !== undefined ? { animMode } : {}),
+          frames,
+          animations: { f1: { frames: frameKeys, loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const ranchViaEntity: RenderEntityData = {
+      uid: 601,
+      itemId: 226,
+      imgName: "picaderoanimal",
+      name: "Nursery",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width: 3,
+      height: 3,
+      orientation: 0,
+      animState: 0,
+      animMode: "ranch",
+      garrisonCount: 2,
+      hp: 200,
+      maxHp: 200,
+      flying: false
+    };
+    const ranchViaAtlas: RenderEntityData = {
+      ...ranchViaEntity,
+      uid: 602,
+      itemId: 11,
+      imgName: "rancho1_1",
+      name: "Sheep Ranch I",
+      animMode: undefined,
+      garrisonCount: 99
+    };
+
+    renderer.setEntities([ranchViaEntity, ranchViaAtlas]);
+
+    const vis1 = internal.visuals.get(601)!;
+    vis1.atlas = makeRanchAtlas("picaderoanimal");
+    internal.updateSpriteAnimation(vis1, 0);
+    expect(vis1.lastFrameKey).toBe("r2:1:1.00");
+
+    vis1.data = { ...vis1.data, garrisonCount: -3 };
+    internal.updateSpriteAnimation(vis1, 0);
+    expect(vis1.lastFrameKey).toBe("r0:1:1.00");
+
+    const vis2 = internal.visuals.get(602)!;
+    vis2.atlas = makeRanchAtlas("rancho1_1", "ranch");
+    internal.updateSpriteAnimation(vis2, 0);
+    expect(vis2.lastFrameKey).toBe("r3:1:1.00");
+
+    renderer.destroy();
+  });
+
+  it("renders static buildings with damage-stage frames and lets entity animMode=static suppress atlas loop", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          animElapsed: number;
+          lastFrameKey: string;
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+    };
+
+    const frameKeys = ["d0", "d1", "d2", "d3"];
+    const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+    const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+    for (const fk of frameKeys) {
+      const rect = { x: 0, y: 0, w: 100, h: 100, anchorX: 50, anchorY: 80 };
+      frames[fk] = rect;
+      textures.set(fk, { texture: Texture.EMPTY, rect });
+    }
+    const loopAtlas: LoadedSpriteAtlas = {
+      id: "torre1",
+      meta: {
+        id: "torre1",
+        fps: 24,
+        atlasImage: "sprites/torre1.webp",
+        atlasWidth: 256,
+        atlasHeight: 256,
+        rootFrames: 1,
+        animMode: "loop",
+        frames,
+        animations: { f1: { frames: frameKeys, loop: true } }
+      },
+      source: Texture.EMPTY.source,
+      textures,
+      lastUsedAt: 0
+    };
+
+    const staticBuilding: RenderEntityData = {
+      uid: 701,
+      itemId: 30,
+      imgName: "torre1",
+      name: "Tower",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width: 2,
+      height: 2,
+      orientation: 0,
+      animState: 0,
+      animMode: "static",
+      hp: 100,
+      maxHp: 100,
+      flying: false
+    };
+
+    renderer.setEntities([staticBuilding]);
+    const vis = internal.visuals.get(701)!;
+    vis.atlas = loopAtlas;
+
+    // Healthy static building stays on frame 0 even across time steps (suppresses atlas animMode="loop")
+    internal.updateSpriteAnimation(vis, 0.15);
+    expect(vis.lastFrameKey).toBe("d0:1:1.00");
+    internal.updateSpriteAnimation(vis, 0.25);
+    expect(vis.lastFrameKey).toBe("d0:1:1.00");
+
+    // Damaged static building selects frame proportional to (1 - hp / maxHp)
+    vis.data = { ...vis.data, hp: 50 };
+    internal.updateSpriteAnimation(vis, 0.1);
+    expect(vis.lastFrameKey).toBe("d2:1:1.00");
+
+    vis.data = { ...vis.data, hp: 5 };
+    internal.updateSpriteAnimation(vis, 0.1);
+    expect(vis.lastFrameKey).toBe("d3:1:1.00");
 
     renderer.destroy();
   });
