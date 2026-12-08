@@ -3,11 +3,13 @@ import {
   EXPANSION_GRID_DIM,
   EXPANSION_SIZE_TILES,
   getPurchasableExpansionIds,
+  isPlayableExpansion,
   ISO_TILE_HEIGHT,
   ISO_TILE_WIDTH,
   screenToTile,
   tileToScreen,
   type SpriteAtlasMetadata,
+  type SpriteFrameRect,
   type TerrainSkin
 } from "@sef/shared-types";
 import { AtlasLoader, type LoadedSpriteAtlas } from "./AtlasLoader.js";
@@ -64,6 +66,80 @@ export function resolveBuildingAnimMode(
   if (atlasAnimMode) return atlasAnimMode;
   if (data.buildingVisualState === "loop") return "loop";
   return undefined;
+}
+
+export interface BuildingAnchorResult {
+  anchorX: number;
+  anchorY: number;
+}
+
+export interface BuildingAnchorOptions {
+  lockToRef?: boolean;
+  frameKey?: string;
+  refFrameKey?: string;
+}
+
+function isSyntheticFallbackFrameKey(key?: string): boolean {
+  return Boolean(key && (key.startsWith("raw_") || key.startsWith("thumb_")));
+}
+
+function computeBaseBuildingAnchorX(
+  rect: Pick<SpriteFrameRect, "w" | "anchorX">,
+  widthTiles: number,
+  packScale: number
+): number {
+  if (rect.w <= 0 || rect.anchorX >= 0) return 0.5;
+  const trimLeft = -rect.anchorX;
+  const expectedFootW = Math.max(1, widthTiles) * ISO_TILE_WIDTH * packScale;
+  if (
+    rect.w >= expectedFootW * 0.78 &&
+    rect.w < expectedFootW * 0.96 &&
+    rect.w + trimLeft <= expectedFootW + 24 * packScale
+  ) {
+    return Math.max(0.35, Math.min(0.65, (expectedFootW * 0.5 - trimLeft) / rect.w));
+  }
+  return 0.5;
+}
+
+/**
+ * Computes calibrated building sprite anchor `(anchorX, anchorY)` in `[0..1]` sprite coordinates:
+ * - Preserves asymmetric Flash-canvas trim compensation only for true footprint-spanning trims (`[0.78..0.96)`),
+ *   preventing narrow buildings (e.g. `1221_angelcasa`, `castillo333`) or rotated full-width facades
+ *   (e.g. `1222_mechabarrack`) from shifting off-center.
+ * - For continuous loop/farm animations (`lockToRef = true`), locks every frame's Flash registration origin
+ *   to the reference frame (`f1[0]`) so `packScale < 1` sprites and expanding particle/cloud bounds never jitter.
+ */
+export function computeBuildingAnchor(
+  frameRect: Pick<SpriteFrameRect, "w" | "h" | "anchorX" | "anchorY">,
+  refFrameRect: Pick<SpriteFrameRect, "w" | "h" | "anchorX" | "anchorY"> | undefined,
+  widthTiles: number,
+  packScale = 1,
+  options: BuildingAnchorOptions = {}
+): BuildingAnchorResult {
+  const ps = packScale > 0 ? packScale : 1;
+  const baseRect = refFrameRect ?? frameRect;
+  const shouldLock =
+    Boolean(options.lockToRef) &&
+    frameRect.w > 0 &&
+    frameRect.h > 0 &&
+    baseRect.w > 0 &&
+    baseRect.h > 0 &&
+    !isSyntheticFallbackFrameKey(options.frameKey) &&
+    !isSyntheticFallbackFrameKey(options.refFrameKey);
+
+  if (!shouldLock) {
+    return {
+      anchorX: computeBaseBuildingAnchorX(frameRect, widthTiles, ps),
+      anchorY: 1.0
+    };
+  }
+
+  const refBx = computeBaseBuildingAnchorX(baseRect, widthTiles, ps);
+  const flashRefX = refBx * baseRect.w - baseRect.anchorX;
+  const flashRefY = baseRect.h - baseRect.anchorY;
+  const bx = Math.max(-0.5, Math.min(1.5, (flashRefX + frameRect.anchorX) / frameRect.w));
+  const by = Math.max(0.35, Math.min(1.65, (flashRefY + frameRect.anchorY) / frameRect.h));
+  return { anchorX: bx, anchorY: by };
 }
 
 export interface RenderProjectileData {
@@ -325,9 +401,60 @@ export function getExpansionDiamond(col: number, row: number): ExpansionDiamond 
   };
 }
 
+export interface TerrainTileFit {
+  isFullTerrainTile: boolean;
+  renderWidth: number;
+  renderHeight: number;
+  uniformScale: number;
+}
+
+/**
+ * Classifies a terrain biome sprite as either a full 2:1 isometric 20x20 expansion tile
+ * (`2160x1080` native, e.g. `terreno*`) or a compact non-2:1 landmark sprite (e.g. `islandbigboss3`
+ * `433x304`), preserving exact aspect ratio without distortion.
+ */
+export function computeTerrainTileFit(
+  frameW: number,
+  frameH: number,
+  packScale = 1,
+  slotW = EXPANSION_SIZE_TILES * ISO_TILE_WIDTH,
+  slotH = EXPANSION_SIZE_TILES * ISO_TILE_HEIGHT
+): TerrainTileFit {
+  const ps = packScale > 0 ? packScale : 1;
+  if (frameW <= 0 || frameH <= 0) {
+    return { isFullTerrainTile: true, renderWidth: slotW, renderHeight: slotH, uniformScale: 1 };
+  }
+  const nativeW = frameW / ps;
+  const nativeH = frameH / ps;
+  const expectedAspect = slotW / slotH;
+  const nativeAspect = nativeW / nativeH;
+  const isFullTerrainTile =
+    nativeW >= slotW * 0.75 &&
+    nativeH >= slotH * 0.75 &&
+    Math.abs(nativeAspect - expectedAspect) <= 0.15;
+
+  if (isFullTerrainTile) {
+    return {
+      isFullTerrainTile: true,
+      renderWidth: slotW,
+      renderHeight: slotH,
+      uniformScale: slotW / frameW
+    };
+  }
+
+  const uniformScale = Math.min(1 / ps, slotW / frameW, slotH / frameH);
+  return {
+    isFullTerrainTile: false,
+    renderWidth: frameW * uniformScale,
+    renderHeight: frameH * uniformScale,
+    uniformScale
+  };
+}
+
 const EXPANSION_SIGN_HIT_HALF_W = 52;
 const EXPANSION_SIGN_HIT_TOP = -32;
 const EXPANSION_SIGN_HIT_BOTTOM = 44;
+const LANDMARK_DECOR_EXPANSION_IDS = [3, 11, 15, 23] as const;
 
 export class IsoRenderer {
   private app: Application | null = null;
@@ -338,6 +465,7 @@ export class IsoRenderer {
 
   private readonly worldRoot = new Container();
   private readonly terrainLayer = new Container();
+  private readonly terrainDecorLayer = new Container();
   private readonly gridLayer = new Graphics();
   private readonly expansionMarkersLayer = new Container();
   private readonly hoverLayer = new Graphics();
@@ -351,6 +479,14 @@ export class IsoRenderer {
 
   private readonly visuals = new Map<number, EntityVisual>();
   private readonly terrainSprites: { expId: number; col: number; row: number; sprite: Sprite }[] = [];
+  private readonly terrainDecorSprites: {
+    expId: number;
+    wx: number;
+    wy: number;
+    halfW: number;
+    halfH: number;
+    sprite: Sprite;
+  }[] = [];
   private readonly expansionSignTargets: { expId: number; wx: number; wy: number; sign: Container }[] = [];
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly spellEffects: SpellRingEffect[] = [];
@@ -450,6 +586,7 @@ export class IsoRenderer {
     this.spellPreviewSprite.alpha = 0.78;
 
     this.worldRoot.addChild(this.terrainLayer);
+    this.worldRoot.addChild(this.terrainDecorLayer);
     this.worldRoot.addChild(this.gridLayer);
     this.worldRoot.addChild(this.expansionMarkersLayer);
     this.worldRoot.addChild(this.hoverLayer);
@@ -500,24 +637,44 @@ export class IsoRenderer {
     this.projectiles = list;
   }
 
+  private applyGhostAtlas(atlas: LoadedSpriteAtlas, preview: PlacementPreview): void {
+    const anim = atlas.meta.animations["f1"] ?? Object.values(atlas.meta.animations)[0];
+    const fk = anim?.frames[0] ?? Object.keys(atlas.meta.frames)[0];
+    const entry = fk ? atlas.textures.get(fk) : undefined;
+    if (!entry) return;
+    const packScale = atlas.meta.packScale && atlas.meta.packScale > 0 ? atlas.meta.packScale : 1;
+    const { anchorX, anchorY } = computeBuildingAnchor(entry.rect, entry.rect, preview.width, packScale, {
+      lockToRef: false,
+      frameKey: fk,
+      refFrameKey: fk
+    });
+    this.ghostSprite.texture = entry.texture;
+    this.ghostSprite.anchor.set(anchorX, anchorY);
+    this.ghostSprite.scale.set(1 / packScale, 1 / packScale);
+  }
+
   setPlacementPreview(preview: PlacementPreview | null): void {
     this.placementPreview = preview;
     if (!preview) {
       this.ghostSprite.visible = false;
+      this.ghostSprite.texture = Texture.EMPTY;
+      this.ghostSprite.anchor.set(0.5, 1.0);
       this.ghostSprite.scale.set(1, 1);
     } else {
+      this.ghostSprite.texture = Texture.EMPTY;
+      this.ghostSprite.anchor.set(0.5, 1.0);
       this.ghostSprite.scale.set(1, 1);
-      void this.atlasLoader.load(preview.imgName).then((atlas) => {
-        if (!atlas || !this.placementPreview || this.placementPreview.imgName !== preview.imgName) return;
-        const anim = atlas.meta.animations["f1"] ?? Object.values(atlas.meta.animations)[0];
-        const fk = anim?.frames[0] ?? Object.keys(atlas.meta.frames)[0];
-        const tex = fk ? atlas.textures.get(fk)?.texture : undefined;
-        if (tex) {
-          this.ghostSprite.texture = tex;
-          const ps = atlas.meta.packScale && atlas.meta.packScale > 0 ? 1 / atlas.meta.packScale : 1;
-          this.ghostSprite.scale.set(ps, ps);
-        }
-      });
+      const cached = this.atlasLoader.getIfLoaded(preview.imgName);
+      if (cached) {
+        this.applyGhostAtlas(cached, preview);
+      } else {
+        void this.atlasLoader.load(preview.imgName).then((atlas) => {
+          if (this.destroyed || !atlas || !this.placementPreview || this.placementPreview.imgName !== preview.imgName) {
+            return;
+          }
+          this.applyGhostAtlas(atlas, preview);
+        });
+      }
     }
     if (this.hoveredTile) this.drawHoverOverlay(this.hoveredTile.tx, this.hoveredTile.ty);
   }
@@ -767,20 +924,121 @@ export class IsoRenderer {
     this.refreshTerrainVisuals();
   }
 
-  async setBiome(biome: TerrainSkin): Promise<void> {
-    this.currentBiome = biome;
-    const atlas = await this.atlasLoader.load(biome);
-    if (!atlas || this.destroyed) return;
+  private clearTerrainDecor(): void {
+    for (const child of this.terrainDecorLayer.removeChildren()) {
+      child.destroy();
+    }
+    this.terrainDecorSprites.length = 0;
+  }
 
+  private extractPrimaryAtlasEntry(
+    atlas: LoadedSpriteAtlas | null
+  ): { entry: { texture: Texture; rect: SpriteFrameRect }; packScale: number } | null {
+    if (!atlas) return null;
     const anim = atlas.meta.animations["f1"] ?? Object.values(atlas.meta.animations)[0];
     const firstKey = anim?.frames[0] ?? Object.keys(atlas.meta.frames)[0];
     const entry = firstKey ? atlas.textures.get(firstKey) : undefined;
-    if (!entry) return;
+    if (!entry) return null;
+    const packScale = atlas.meta.packScale && atlas.meta.packScale > 0 ? atlas.meta.packScale : 1;
+    return { entry, packScale };
+  }
 
-    for (const slot of this.terrainSprites) {
-      slot.sprite.texture = entry.texture;
-      slot.sprite.width = EXPANSION_SIZE_TILES * ISO_TILE_WIDTH;
-      slot.sprite.height = EXPANSION_SIZE_TILES * ISO_TILE_HEIGHT;
+  async setBiome(biome: TerrainSkin): Promise<void> {
+    this.currentBiome = biome;
+    const atlas = await this.atlasLoader.load(biome);
+    if (!atlas || this.destroyed || this.currentBiome !== biome) return;
+
+    const primary = this.extractPrimaryAtlasEntry(atlas);
+    if (!primary) return;
+
+    const slotW = EXPANSION_SIZE_TILES * ISO_TILE_WIDTH;
+    const slotH = EXPANSION_SIZE_TILES * ISO_TILE_HEIGHT;
+    const fit = computeTerrainTileFit(primary.entry.rect.w, primary.entry.rect.h, primary.packScale, slotW, slotH);
+
+    if (fit.isFullTerrainTile) {
+      this.clearTerrainDecor();
+      for (const slot of this.terrainSprites) {
+        const diamond = getExpansionDiamond(slot.col, slot.row);
+        slot.sprite.anchor.set(0.5, 1.0);
+        slot.sprite.x = diamond.south.x;
+        slot.sprite.y = diamond.south.y;
+        slot.sprite.texture = primary.entry.texture;
+        if (primary.entry.texture.width > 0 && primary.entry.texture.height > 0) {
+          slot.sprite.width = slotW;
+          slot.sprite.height = slotH;
+        } else {
+          slot.sprite.scale.set(1, 1);
+        }
+      }
+      this.refreshTerrainVisuals();
+      return;
+    }
+
+    const [mineralAtlas, seaAtlas] = await Promise.all([
+      this.atlasLoader.load("terrenomineral"),
+      this.atlasLoader.load("terrenomar2")
+    ]);
+    if (this.destroyed || this.currentBiome !== biome) return;
+
+    const groundAtlas = mineralAtlas ?? (await this.atlasLoader.load("terreno"));
+    if (this.destroyed || this.currentBiome !== biome) return;
+
+    this.clearTerrainDecor();
+    const groundInfo = this.extractPrimaryAtlasEntry(groundAtlas);
+    const groundFit = groundInfo
+      ? computeTerrainTileFit(groundInfo.entry.rect.w, groundInfo.entry.rect.h, groundInfo.packScale, slotW, slotH)
+      : null;
+    const seaInfo = this.extractPrimaryAtlasEntry(seaAtlas);
+    const seaFit = seaInfo
+      ? computeTerrainTileFit(seaInfo.entry.rect.w, seaInfo.entry.rect.h, seaInfo.packScale, slotW, slotH)
+      : null;
+
+    if (groundInfo && groundFit?.isFullTerrainTile) {
+      const seaTexture = seaInfo && seaFit?.isFullTerrainTile ? seaInfo.entry.texture : groundInfo.entry.texture;
+      for (const slot of this.terrainSprites) {
+        const diamond = getExpansionDiamond(slot.col, slot.row);
+        const tex = isPlayableExpansion(slot.expId) ? groundInfo.entry.texture : seaTexture;
+        slot.sprite.anchor.set(0.5, 1.0);
+        slot.sprite.x = diamond.south.x;
+        slot.sprite.y = diamond.south.y;
+        slot.sprite.texture = tex;
+        if (tex.width > 0 && tex.height > 0) {
+          slot.sprite.width = slotW;
+          slot.sprite.height = slotH;
+        } else {
+          slot.sprite.scale.set(1, 1);
+        }
+      }
+
+      for (const expId of LANDMARK_DECOR_EXPANSION_IDS) {
+        const idx = expId - 1;
+        const row = Math.floor(idx / EXPANSION_GRID_DIM);
+        const col = idx % EXPANSION_GRID_DIM;
+        const diamond = getExpansionDiamond(col, row);
+        const decor = new Sprite(primary.entry.texture);
+        decor.anchor.set(0.5, 0.5);
+        decor.x = diamond.center.x;
+        decor.y = diamond.center.y;
+        decor.scale.set(fit.uniformScale, fit.uniformScale);
+        this.terrainDecorLayer.addChild(decor);
+        this.terrainDecorSprites.push({
+          expId,
+          wx: diamond.center.x,
+          wy: diamond.center.y,
+          halfW: fit.renderWidth * 0.5,
+          halfH: fit.renderHeight * 0.5,
+          sprite: decor
+        });
+      }
+    } else {
+      for (const slot of this.terrainSprites) {
+        const diamond = getExpansionDiamond(slot.col, slot.row);
+        slot.sprite.texture = primary.entry.texture;
+        slot.sprite.anchor.set(0.5, 0.5);
+        slot.sprite.x = diamond.center.x;
+        slot.sprite.y = diamond.center.y;
+        slot.sprite.scale.set(fit.uniformScale, fit.uniformScale);
+      }
     }
     this.refreshTerrainVisuals();
   }
@@ -1362,17 +1620,30 @@ export class IsoRenderer {
     this.worldRoot.y = camTf.y;
     this.worldRoot.scale.set(camTf.scale);
 
-    // Frustum-cull the 5x5 terrain expansion sprites
+    // Frustum-cull the 5x5 terrain expansion sprites and decorative landmark sprites
     const terrainBounds = this.camera.getVisibleWorldBounds(48);
     const halfTerrainW = EXPANSION_SIZE_TILES * ISO_TILE_WIDTH * 0.5;
     const fullTerrainH = EXPANSION_SIZE_TILES * ISO_TILE_HEIGHT;
     for (const slot of this.terrainSprites) {
       const sp = slot.sprite;
+      const effW = sp.texture.width > 0 ? Math.abs(sp.width) : halfTerrainW * 2;
+      const effH = sp.texture.height > 0 ? Math.abs(sp.height) : fullTerrainH;
+      const leftX = sp.x - effW * sp.anchor.x;
+      const rightX = sp.x + effW * (1 - sp.anchor.x);
+      const topY = sp.y - effH * sp.anchor.y;
+      const botY = sp.y + effH * (1 - sp.anchor.y);
       sp.visible =
-        sp.x + halfTerrainW >= terrainBounds.minX &&
-        sp.x - halfTerrainW <= terrainBounds.maxX &&
-        sp.y >= terrainBounds.minY &&
-        sp.y - fullTerrainH <= terrainBounds.maxY;
+        rightX >= terrainBounds.minX &&
+        leftX <= terrainBounds.maxX &&
+        botY >= terrainBounds.minY &&
+        topY <= terrainBounds.maxY;
+    }
+    for (const decor of this.terrainDecorSprites) {
+      decor.sprite.visible =
+        decor.wx + decor.halfW >= terrainBounds.minX &&
+        decor.wx - decor.halfW <= terrainBounds.maxX &&
+        decor.wy + decor.halfH >= terrainBounds.minY &&
+        decor.wy - decor.halfH <= terrainBounds.maxY;
     }
 
     const bounds = this.camera.getVisibleWorldBounds(360);
@@ -1592,8 +1863,10 @@ export class IsoRenderer {
     if (!anim || anim.frames.length === 0) return;
 
     let frameKey: string;
+    let buildingMode: BuildingAnimMode | undefined;
     if (type === "b") {
-      const effectiveMode = resolveBuildingAnimMode(vis.data, atlas.meta.animMode);
+      buildingMode = resolveBuildingAnimMode(vis.data, atlas.meta.animMode);
+      const effectiveMode = buildingMode;
       const bState = vis.data.buildingVisualState;
       if (orientation === 1 && !atlas.meta.animations["f2"]) {
         flipX = -1;
@@ -1680,20 +1953,24 @@ export class IsoRenderer {
         this.updateStatusOverlays(vis);
       }
     } else {
-      // Compensate asymmetric horizontal trim when `extract_sprites.py` preserved negative `anchorX`
-      let bx = 0.5;
-      if (frameEntry.rect.w > 0 && frameEntry.rect.anchorX < 0) {
-        const trimLeft = -frameEntry.rect.anchorX;
-        const expectedFootW = width * ISO_TILE_WIDTH * packScale;
-        if (frameEntry.rect.w + trimLeft <= expectedFootW + 24 * packScale) {
-          bx = Math.max(0.3, Math.min(0.7, (expectedFootW * 0.5 - trimLeft) / frameEntry.rect.w));
+      const refFrameKey = anim.frames[0];
+      const refEntry = refFrameKey ? atlas.textures.get(refFrameKey) : undefined;
+      const { anchorX: bx, anchorY: by } = computeBuildingAnchor(
+        frameEntry.rect,
+        refEntry?.rect,
+        width,
+        packScale,
+        {
+          lockToRef: buildingMode === "loop" || buildingMode === "farm",
+          frameKey,
+          refFrameKey
         }
-      }
-      sp.anchor.set(bx, 1.0);
+      );
+      sp.anchor.set(bx, by);
       sp.x = 0;
       sp.y = 0;
       sp.scale.set(flipX * effScale, effScale);
-      const topH = Math.max(52, Math.min(360, frameEntry.rect.h * effScale));
+      const topH = Math.max(52, Math.min(360, frameEntry.rect.h * by * effScale));
       if (Math.abs(vis.spriteTopOffset - topH) > 4) {
         vis.spriteTopOffset = topH;
         this.updateStatusOverlays(vis);
@@ -2121,6 +2398,7 @@ export class IsoRenderer {
     this.spellPreviewAtlas = null;
     this.spellPreviewFrames = [];
     this.spellPreviewSprite.visible = false;
+    this.clearTerrainDecor();
     this.atlasLoader.destroy();
     this.app?.destroy(true);
     this.app = null;
