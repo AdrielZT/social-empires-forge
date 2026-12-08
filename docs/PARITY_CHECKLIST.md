@@ -139,7 +139,7 @@ Hoy existen **9 archivos de producción (23 puntos exactos)** donde el motor lee
 - [x] **B1-03 (`feat/magic-sprite-vfx`):** Reproducir los 17 atlases reales `magic_*.atlas.json` en `packages/engine-render/src/IsoRenderer.ts` (`spawnSpellBurst` / `updateVfx`) y añadir feedback visual para estados `dizzy` y `burn` en `RenderEntityData` + `updateStatusOverlays()` + tests en `render.test.ts`.
 - [x] **B1-04 (`feat/audio-parity-persistence`):** Registrar los 13 SFX extraídos faltantes en `packages/engine-audio/src/tracks.ts`, mapear música contextual (`battle`, `ship`, `trollcamp`), persistir mute/volumen en `localStorage`, evitar re-fetch de SFX 404 en `AudioManager.ts` y añadir tests unitarios en `packages/engine-audio`.
 - [x] **B1-05 (`fix/renderer-data-driven-anim-modes`):** Eliminar `SUBCAT_BUILDING_FARM/RANCH/TREE` y `BIOME_TREE_SPRITES` hardcodeados en `packages/engine-render/src/IsoRenderer.ts` moviendo la decisión al campo `animMode` de los atlases y al contrato `RenderEntityData` (con tests en `render.test.ts`).
-- [ ] **B1-06 (`fix/biome-islandbigboss3-and-pivots`):** Corregir el renderizado sin distorsión de `islandbigboss3` y auditar/calibrar pivotes y anclajes de edificios con `packScale < 1` en `IsoRenderer.ts` (requiere verificación visual en navegador).
+- [x] **B1-06 (`fix/biome-islandbigboss3-and-pivots`):** Corregir el renderizado sin distorsión de `islandbigboss3` y auditar/calibrar pivotes y anclajes de edificios con `packScale < 1` en `IsoRenderer.ts` (requiere verificación visual en navegador).
 
 ---
 

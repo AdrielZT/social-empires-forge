@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { Texture } from "pixi.js";
+import { ImageSource, Rectangle, Texture } from "pixi.js";
 import {
   EXPANSION_SIZE_TILES,
   ISO_TILE_HEIGHT,
   ISO_TILE_WIDTH,
+  isPlayableExpansion,
   tileToScreen
 } from "@sef/shared-types";
 import {
   CameraController,
   IsoRenderer,
   computeAnimationFrameIndex,
+  computeBuildingAnchor,
+  computeTerrainTileFit,
   directionFrame,
   directionScaleX,
   getExpansionDiamond,
@@ -1071,6 +1074,429 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     vis.data = { ...vis.data, hp: 5 };
     internal.updateSpriteAnimation(vis, 0.1);
     expect(vis.lastFrameKey).toBe("d3:1:1.00");
+
+    renderer.destroy();
+  });
+
+  it("classifies 2:1 expansion terrains vs non-2:1 landmarks in computeTerrainTileFit without aspect distortion", () => {
+    const slotW = EXPANSION_SIZE_TILES * ISO_TILE_WIDTH;
+    const slotH = EXPANSION_SIZE_TILES * ISO_TILE_HEIGHT;
+
+    const fullNative = computeTerrainTileFit(2160, 1080, 1.0, slotW, slotH);
+    expect(fullNative.isFullTerrainTile).toBe(true);
+    expect(fullNative.renderWidth).toBe(2160);
+    expect(fullNative.renderHeight).toBe(1080);
+    expect(fullNative.uniformScale).toBe(1);
+
+    const fullHalf = computeTerrainTileFit(1080, 540, 0.5, slotW, slotH);
+    expect(fullHalf.isFullTerrainTile).toBe(true);
+    expect(fullHalf.renderWidth).toBe(2160);
+    expect(fullHalf.renderHeight).toBe(1080);
+    expect(fullHalf.uniformScale).toBe(2);
+
+    const bossIsland = computeTerrainTileFit(433, 304, 1.0, slotW, slotH);
+    expect(bossIsland.isFullTerrainTile).toBe(false);
+    expect(bossIsland.uniformScale).toBe(1);
+    expect(bossIsland.renderWidth).toBe(433);
+    expect(bossIsland.renderHeight).toBe(304);
+    expect(bossIsland.renderWidth / bossIsland.renderHeight).toBeCloseTo(433 / 304, 6);
+
+    const oversizedLandmark = computeTerrainTileFit(1600, 1200, 1.0, slotW, slotH);
+    expect(oversizedLandmark.isFullTerrainTile).toBe(false);
+    expect(oversizedLandmark.uniformScale).toBeCloseTo(1080 / 1200, 6);
+    expect(oversizedLandmark.renderWidth).toBeCloseTo(1440, 4);
+    expect(oversizedLandmark.renderHeight).toBeCloseTo(1080, 4);
+  });
+
+  it("renders islandbigboss3 without distortion over mineral/sea base, supports fallback, and guards async biome races", async () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      buildTerrainSlots: () => void;
+      terrainSprites: {
+        expId: number;
+        sprite: {
+          texture: Texture;
+          anchor: { x: number; y: number };
+          scale: { x: number; y: number };
+          width: number;
+          height: number;
+          visible: boolean;
+        };
+      }[];
+      terrainDecorSprites: {
+        expId: number;
+        sprite: {
+          texture: Texture;
+          anchor: { x: number; y: number };
+          scale: { x: number; y: number };
+          visible: boolean;
+        };
+      }[];
+      onRenderFrame: () => void;
+    };
+
+    const makeTerrainAtlas = (id: string, w: number, h: number, packScale = 1): LoadedSpriteAtlas => {
+      const source = new ImageSource({ width: Math.max(1, w), height: Math.max(1, h) });
+      const texture = new Texture({ source, frame: new Rectangle(0, 0, w, h) });
+      const rect = { x: 0, y: 0, w, h, anchorX: 0, anchorY: 0 };
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: w,
+          atlasHeight: h,
+          rootFrames: 1,
+          packScale,
+          frames: { k0: rect },
+          animations: { f1: { frames: ["k0"], loop: true } }
+        },
+        source,
+        textures: new Map([["k0", { texture, rect }]]),
+        lastUsedAt: 0
+      };
+    };
+
+    const bossAtlas = makeTerrainAtlas("islandbigboss3", 433, 304, 1.0);
+    const mineralAtlas = makeTerrainAtlas("terrenomineral", 2160, 1080, 1.0);
+    const seaAtlas = makeTerrainAtlas("terrenomar2", 2160, 1080, 1.0);
+    const grassAtlas = makeTerrainAtlas("terreno", 2160, 1080, 1.0);
+
+    const atlasMap = new Map<string, LoadedSpriteAtlas>([
+      ["islandbigboss3", bossAtlas],
+      ["terrenomineral", mineralAtlas],
+      ["terrenomar2", seaAtlas],
+      ["terreno", grassAtlas]
+    ]);
+
+    const loadSpy = vi
+      .spyOn(renderer.atlasLoader, "load")
+      .mockImplementation(async (id) => atlasMap.get(id) ?? null);
+
+    internal.buildTerrainSlots();
+    await renderer.setBiome("islandbigboss3");
+
+    const mineralTex = mineralAtlas.textures.get("k0")!.texture;
+    const seaTex = seaAtlas.textures.get("k0")!.texture;
+    const bossTex = bossAtlas.textures.get("k0")!.texture;
+    const grassTex = grassAtlas.textures.get("k0")!.texture;
+
+    expect(internal.terrainSprites).toHaveLength(25);
+    for (const slot of internal.terrainSprites) {
+      if (isPlayableExpansion(slot.expId)) {
+        expect(slot.sprite.texture).toBe(mineralTex);
+      } else {
+        expect(slot.sprite.texture).toBe(seaTex);
+      }
+      expect(slot.sprite.width).toBe(2160);
+      expect(slot.sprite.height).toBe(1080);
+      expect(slot.sprite.anchor.x).toBe(0.5);
+      expect(slot.sprite.anchor.y).toBe(1.0);
+    }
+
+    expect(internal.terrainDecorSprites.map((d) => d.expId)).toEqual([3, 11, 15, 23]);
+    for (const decor of internal.terrainDecorSprites) {
+      expect(decor.sprite.texture).toBe(bossTex);
+      expect(decor.sprite.anchor.x).toBe(0.5);
+      expect(decor.sprite.anchor.y).toBe(0.5);
+      expect(decor.sprite.scale.x).toBe(1);
+      expect(decor.sprite.scale.y).toBe(1);
+    }
+
+    // Switching back to a full 2:1 terrain clears decorative landmarks and restores all 25 slots
+    await renderer.setBiome("terreno");
+    expect(internal.terrainDecorSprites).toHaveLength(0);
+    for (const slot of internal.terrainSprites) {
+      expect(slot.sprite.texture).toBe(grassTex);
+      expect(slot.sprite.width).toBe(2160);
+      expect(slot.sprite.height).toBe(1080);
+    }
+
+    // Isolated fallback without any 2:1 ground atlas renders centered at native aspect (never stretched 2160x1080)
+    loadSpy.mockImplementation(async (id) => (id === "islandbigboss3" ? bossAtlas : null));
+    await renderer.setBiome("islandbigboss3");
+    expect(internal.terrainDecorSprites).toHaveLength(0);
+    for (const slot of internal.terrainSprites) {
+      expect(slot.sprite.texture).toBe(bossTex);
+      expect(slot.sprite.anchor.x).toBe(0.5);
+      expect(slot.sprite.anchor.y).toBe(0.5);
+      expect(slot.sprite.scale.x).toBe(1);
+      expect(slot.sprite.scale.y).toBe(1);
+    }
+    renderer.camera.centerOnTile(50, 50);
+    internal.onRenderFrame();
+    expect(internal.terrainSprites.some((s) => s.sprite.visible)).toBe(true);
+
+    // Async race guard: slow earlier biome load must not overwrite newer biome selection
+    let resolveSlowBoss!: (atlas: LoadedSpriteAtlas | null) => void;
+    const slowBossPromise = new Promise<LoadedSpriteAtlas | null>((res) => {
+      resolveSlowBoss = res;
+    });
+    loadSpy.mockImplementation((id) => {
+      if (id === "islandbigboss3") return slowBossPromise;
+      return Promise.resolve(atlasMap.get(id) ?? null);
+    });
+    const slowCall = renderer.setBiome("islandbigboss3");
+    await renderer.setBiome("terreno");
+    resolveSlowBoss(bossAtlas);
+    await slowCall;
+
+    for (const slot of internal.terrainSprites) {
+      expect(slot.sprite.texture).toBe(grassTex);
+      expect(slot.sprite.anchor.y).toBe(1.0);
+    }
+
+    renderer.destroy();
+  });
+
+  it("calibrates building anchors for narrow/rotated/packScale<1/animated sprites without jitter", () => {
+    // 1. Narrow buildings relative to footprint stay centered (no legacy 0.70 overshoot)
+    expect(
+      computeBuildingAnchor({ w: 207, h: 190, anchorX: -9, anchorY: 0 }, undefined, 3, 1.0)
+    ).toEqual({ anchorX: 0.5, anchorY: 1.0 });
+    expect(
+      computeBuildingAnchor({ w: 315, h: 280, anchorX: -4, anchorY: 0 }, undefined, 4, 1.0)
+    ).toEqual({ anchorX: 0.5, anchorY: 1.0 });
+
+    // 2. Full-width rotated facades with asymmetric SWF padding stay centered across f1 and f2
+    const mechaF1 = computeBuildingAnchor({ w: 324, h: 318, anchorX: -14, anchorY: 0 }, undefined, 3, 1.0);
+    const mechaF2 = computeBuildingAnchor({ w: 324, h: 318, anchorX: -26, anchorY: 0 }, undefined, 3, 1.0);
+    expect(mechaF1.anchorX).toBe(0.5);
+    expect(mechaF2.anchorX).toBe(0.5);
+
+    // 3. Asymmetric packScale < 1 building in [0.78..0.96) preserves calibrated trim offset
+    const gradas = computeBuildingAnchor(
+      { w: 617, h: 502, anchorX: -4.11, anchorY: -4.8 },
+      undefined,
+      20,
+      0.3425
+    );
+    expect(gradas.anchorX).toBeCloseTo(0.593, 2);
+    expect(gradas.anchorY).toBe(1.0);
+
+    // 4. Non-continuous modes and synthetic raw_/thumb_ fallbacks do NOT lock to ref frame
+    const rawLocked = computeBuildingAnchor(
+      { w: 288, h: 212, anchorX: 144, anchorY: 180.2 },
+      { w: 246, h: 315, anchorX: 123, anchorY: 267.75 },
+      3,
+      1.0,
+      { lockToRef: true, frameKey: "raw_14", refFrameKey: "raw_13" }
+    );
+    expect(rawLocked).toEqual({ anchorX: 0.5, anchorY: 1.0 });
+
+    const treeNoLock = computeBuildingAnchor(
+      { w: 108, h: 143, anchorX: 3, anchorY: 35 },
+      { w: 66, h: 91, anchorX: -22, anchorY: 0 },
+      1,
+      1.0,
+      { lockToRef: false, frameKey: "k1", refFrameKey: "k0" }
+    );
+    expect(treeNoLock).toEqual({ anchorX: 0.5, anchorY: 1.0 });
+
+    // 5. Integration with IsoRenderer.updateSpriteAnimation for animated packScale < 1 & loop buildings
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          animElapsed: number;
+          spriteTopOffset: number;
+          sprite: { anchor: { x: number; y: number }; scale: { x: number; y: number } };
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+    };
+
+    const makeAnimBuildingAtlas = (
+      id: string,
+      packScale: number,
+      fps: number,
+      frameEntries: Record<string, { w: number; h: number; anchorX: number; anchorY: number }>
+    ): LoadedSpriteAtlas => {
+      const keys = Object.keys(frameEntries);
+      const frames: LoadedSpriteAtlas["meta"]["frames"] = {};
+      const textures = new Map<string, { texture: Texture; rect: LoadedSpriteAtlas["meta"]["frames"][string] }>();
+      for (const k of keys) {
+        const rect = { x: 0, y: 0, ...frameEntries[k]! };
+        frames[k] = rect;
+        textures.set(k, { texture: Texture.EMPTY, rect });
+      }
+      return {
+        id,
+        meta: {
+          id,
+          fps,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 1024,
+          atlasHeight: 1024,
+          rootFrames: 1,
+          packScale,
+          animMode: "loop",
+          frames,
+          animations: { f1: { frames: keys, loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures,
+        lastUsedAt: 0
+      };
+    };
+
+    const makeEntity = (uid: number, imgName: string, width: number): RenderEntityData => ({
+      uid,
+      itemId: uid,
+      imgName,
+      name: imgName,
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width,
+      height: width,
+      orientation: 0,
+      animState: 0,
+      animMode: "loop",
+      hp: 100,
+      maxHp: 100,
+      flying: false
+    });
+
+    renderer.setEntities([
+      makeEntity(801, "1527_dragonCity_cross", 7),
+      makeEntity(802, "1344_social_wars", 7),
+      makeEntity(803, "1529_soulMixer", 3),
+      makeEntity(804, "1217_soldierbarrack2", 3)
+    ]);
+
+    // 1527_dragonCity_cross (ps=0.5122): lower clouds move -> bottom world offset must stay constant
+    const visDragon = internal.visuals.get(801)!;
+    visDragon.atlas = makeAnimBuildingAtlas("1527_dragonCity_cross", 0.5122, 10, {
+      c0: { w: 541, h: 461, anchorX: 0, anchorY: -33.3 },
+      c1: { w: 541, h: 462, anchorX: 0, anchorY: -42.52 }
+    });
+    visDragon.animElapsed = 0;
+    internal.updateSpriteAnimation(visDragon, 0);
+    const dragonBaseY0 = (-visDragon.sprite.anchor.y * 461 + visDragon.sprite.anchor.y * 461) / 0.5122;
+    expect(visDragon.sprite.anchor.y).toBe(1.0);
+    expect(dragonBaseY0).toBe(0);
+    internal.updateSpriteAnimation(visDragon, 0.12);
+    // In Flash coords: world bottom relative to ref bottom = (anchorY_ref - h_ref) - (anchorY_cur - h_cur) + anchorOffset
+    const flashOriginY0 = (461 - -33.3) / 0.5122;
+    const flashOriginY1 = (visDragon.sprite.anchor.y * 462 - -42.52) / 0.5122;
+    expect(flashOriginY1).toBeCloseTo(flashOriginY0, 1);
+
+    // 1344_social_wars (ps=0.6758): right-side explosion widens w=446->473, base X remains fixed
+    const visSW = internal.visuals.get(802)!;
+    visSW.atlas = makeAnimBuildingAtlas("1344_social_wars", 0.6758, 10, {
+      s0: { w: 446, h: 313, anchorX: -35.81, anchorY: 41.22 },
+      s1: { w: 473, h: 314, anchorX: -35.81, anchorY: 41.22 }
+    });
+    visSW.animElapsed = 0;
+    internal.updateSpriteAnimation(visSW, 0);
+    const swRefCenterX = (visSW.sprite.anchor.x * 446 - -35.81) / 0.6758;
+    internal.updateSpriteAnimation(visSW, 0.12);
+    const swNextCenterX = (visSW.sprite.anchor.x * 473 - -35.81) / 0.6758;
+    expect(swNextCenterX).toBeCloseTo(swRefCenterX, 1);
+
+    // 1529_soulMixer (ps=1.0): left spark shifts anchorX=0->5, center stays locked
+    const visMixer = internal.visuals.get(803)!;
+    visMixer.atlas = makeAnimBuildingAtlas("1529_soulMixer", 1.0, 10, {
+      m0: { w: 320, h: 337, anchorX: 0, anchorY: 0 },
+      m1: { w: 323, h: 337, anchorX: 5, anchorY: 0 }
+    });
+    visMixer.animElapsed = 0;
+    internal.updateSpriteAnimation(visMixer, 0);
+    const mixRefX = visMixer.sprite.anchor.x * 320 - 0;
+    internal.updateSpriteAnimation(visMixer, 0.12);
+    const mixNextX = visMixer.sprite.anchor.x * 323 - 5;
+    expect(mixNextX).toBeCloseTo(mixRefX, 3);
+
+    // 1217_soldierbarrack2 (ps=1.0): floating bobbing shifts anchorY=0->10, sprite elevates & spriteTopOffset updates
+    const visBarrack = internal.visuals.get(804)!;
+    visBarrack.atlas = makeAnimBuildingAtlas("1217_soldierbarrack2", 1.0, 10, {
+      b0: { w: 324, h: 332, anchorX: 0, anchorY: 0 },
+      b1: { w: 324, h: 332, anchorX: 0, anchorY: 10 }
+    });
+    visBarrack.animElapsed = 0;
+    internal.updateSpriteAnimation(visBarrack, 0);
+    expect(visBarrack.sprite.anchor.y).toBe(1.0);
+    expect(visBarrack.spriteTopOffset).toBe(332);
+    internal.updateSpriteAnimation(visBarrack, 0.12);
+    expect(visBarrack.sprite.anchor.y).toBeCloseTo((332 + 10) / 332, 5);
+    expect(visBarrack.spriteTopOffset).toBeCloseTo(342, 3);
+
+    renderer.destroy();
+  });
+
+  it("applies calibrated anchor and 1/packScale on ghostSprite in setPlacementPreview (cached and async) and resets on clear", async () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      ghostSprite: {
+        visible: boolean;
+        texture: Texture;
+        anchor: { x: number; y: number };
+        scale: { x: number; y: number };
+      };
+    };
+    const cache = (renderer.atlasLoader as unknown as { cache: Map<string, LoadedSpriteAtlas> }).cache;
+
+    const makePreviewAtlas = (
+      id: string,
+      packScale: number,
+      rect: { w: number; h: number; anchorX: number; anchorY: number }
+    ): LoadedSpriteAtlas => {
+      const fullRect = { x: 0, y: 0, ...rect };
+      return {
+        id,
+        meta: {
+          id,
+          fps: 24,
+          atlasImage: `sprites/${id}.webp`,
+          atlasWidth: 1024,
+          atlasHeight: 1024,
+          rootFrames: 1,
+          packScale,
+          frames: { f0: fullRect },
+          animations: { f1: { frames: ["f0"], loop: true } }
+        },
+        source: Texture.EMPTY.source,
+        textures: new Map([["f0", { texture: Texture.EMPTY, rect: fullRect }]]),
+        lastUsedAt: 0
+      };
+    };
+
+    // Case A: cached asymmetric packScale<1 building (1304_gradas)
+    cache.set(
+      "1304_gradas",
+      makePreviewAtlas("1304_gradas", 0.3425, { w: 617, h: 502, anchorX: -4.11, anchorY: -4.8 })
+    );
+    renderer.setPlacementPreview({ imgName: "1304_gradas", width: 20, height: 20, valid: true });
+    expect(internal.ghostSprite.anchor.x).toBeCloseTo(0.593, 2);
+    expect(internal.ghostSprite.anchor.y).toBe(1.0);
+    expect(internal.ghostSprite.scale.x).toBeCloseTo(1 / 0.3425, 4);
+    expect(internal.ghostSprite.scale.y).toBeCloseTo(1 / 0.3425, 4);
+
+    // Case B: async atlas load for narrow building (1221_angelcasa)
+    const angelAtlas = makePreviewAtlas("1221_angelcasa", 1.0, { w: 207, h: 190, anchorX: -9, anchorY: 0 });
+    vi.spyOn(renderer.atlasLoader, "load").mockResolvedValueOnce(angelAtlas);
+    renderer.setPlacementPreview({ imgName: "1221_angelcasa", width: 3, height: 3, valid: true });
+    await Promise.resolve();
+    expect(internal.ghostSprite.anchor.x).toBe(0.5);
+    expect(internal.ghostSprite.anchor.y).toBe(1.0);
+    expect(internal.ghostSprite.scale.x).toBe(1);
+
+    // Case C: clear resets ghostSprite cleanly
+    renderer.setPlacementPreview(null);
+    expect(internal.ghostSprite.visible).toBe(false);
+    expect(internal.ghostSprite.texture).toBe(Texture.EMPTY);
+    expect(internal.ghostSprite.anchor.x).toBe(0.5);
+    expect(internal.ghostSprite.anchor.y).toBe(1.0);
+    expect(internal.ghostSprite.scale.x).toBe(1);
+    expect(internal.ghostSprite.scale.y).toBe(1);
 
     renderer.destroy();
   });
