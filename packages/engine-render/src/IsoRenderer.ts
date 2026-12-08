@@ -7,15 +7,13 @@ import {
   ISO_TILE_WIDTH,
   screenToTile,
   tileToScreen,
+  type SpriteAtlasMetadata,
   type TerrainSkin
 } from "@sef/shared-types";
 import { AtlasLoader, type LoadedSpriteAtlas } from "./AtlasLoader.js";
 import { CameraController } from "./CameraController.js";
 
-const SUBCAT_BUILDING_FARM = 122;
-const SUBCAT_BUILDING_RANCH = 123;
-const SUBCAT_RESOURCE_TREE = 125;
-const BIOME_TREE_SPRITES = new Set(["arbol1", "arbol2", "arbol3"]);
+export type BuildingAnimMode = NonNullable<SpriteAtlasMetadata["animMode"]>;
 
 export interface RenderEntityData {
   uid: number;
@@ -34,7 +32,8 @@ export interface RenderEntityData {
   animSeq?: number; // Increments per attack/special to restart clip from frame 0
   velocity?: number;
   speed2x?: boolean;
-  subcatFunctional?: number;
+  animMode?: BuildingAnimMode;
+  groundLayer?: boolean;
   hp: number;
   maxHp: number;
   flying: boolean;
@@ -55,6 +54,16 @@ export interface RenderEntityData {
   enlarged?: boolean;
   dizzy?: boolean;
   burning?: boolean;
+}
+
+export function resolveBuildingAnimMode(
+  data: Pick<RenderEntityData, "animMode" | "buildingVisualState">,
+  atlasAnimMode?: BuildingAnimMode
+): BuildingAnimMode | undefined {
+  if (data.animMode) return data.animMode;
+  if (atlasAnimMode) return atlasAnimMode;
+  if (data.buildingVisualState === "loop") return "loop";
+  return undefined;
 }
 
 export interface RenderProjectileData {
@@ -1069,10 +1078,10 @@ export class IsoRenderer {
    * Exact 1:1 isometric placement & z-ordering (`Utils.TileToPixel`, `Utils.assignZIndex`, `IsoElement.setGraphic`):
    * - Units (`type === "u"`) stand centered at the diamond midpoint `(pos.x, pos.y)` so feet & selection ring align 1:1.
    * - Buildings (`type === "b"`) anchor their south footprint corner at `(pos.x, pos.y + 27)`.
-   * - Farms (`SUBCATFUNC_BUILDING_FARM = 122`) subtract `20000` from zIndex so units walk cleanly on top.
+   * - Ground-layer buildings (`groundLayer` / `animMode === "farm"`) subtract `20000` from zIndex so units walk cleanly on top.
    */
   private positionEntityVisual(vis: EntityVisual, alpha: number): void {
-    const { tx, ty, prevTx, prevTy, width, height, type, subcatFunctional } = vis.data;
+    const { tx, ty, prevTx, prevTy, width, height, type, groundLayer } = vis.data;
     const itx = prevTx !== undefined ? prevTx + (tx - prevTx) * alpha : tx;
     const ity = prevTy !== undefined ? prevTy + (ty - prevTy) * alpha : ty;
     const pos = tileToScreen(itx, ity);
@@ -1083,9 +1092,10 @@ export class IsoRenderer {
 
     const centerTx = itx - (width - 1) * 0.5;
     const centerTy = ity - (height - 1) * 0.5;
-    const farmOffset = type === "b" && subcatFunctional === SUBCAT_BUILDING_FARM ? -20000 : 0;
+    const effectiveMode = type === "b" ? resolveBuildingAnimMode(vis.data, vis.atlas?.meta.animMode) : undefined;
+    const groundOffset = type === "b" && (Boolean(groundLayer) || effectiveMode === "farm") ? -20000 : 0;
     const nextZ =
-      farmOffset +
+      groundOffset +
       (centerTx + centerTy) * 1000 +
       (type === "u" ? 140 : 0) +
       (centerTx - centerTy) * 0.01;
@@ -1384,11 +1394,15 @@ export class IsoRenderer {
         const cached = this.atlasLoader.getIfLoaded(vis.data.imgName);
         if (cached) {
           vis.atlas = cached;
+          if (vis.data.type === "b") this.positionEntityVisual(vis, 1);
         } else if (!vis.loadingAtlas && vis.data.imgName) {
           vis.loadingAtlas = true;
           void this.atlasLoader.load(vis.data.imgName).then((loaded) => {
             vis.atlas = loaded;
             vis.loadingAtlas = false;
+            if (loaded && vis.data.type === "b" && this.visuals.get(vis.data.uid) === vis) {
+              this.positionEntityVisual(vis, 1);
+            }
           });
         }
       }
@@ -1579,14 +1593,13 @@ export class IsoRenderer {
 
     let frameKey: string;
     if (type === "b") {
-      const animMode = atlas.meta.animMode;
-      const subcat = vis.data.subcatFunctional ?? 0;
+      const effectiveMode = resolveBuildingAnimMode(vis.data, atlas.meta.animMode);
       const bState = vis.data.buildingVisualState;
       if (orientation === 1 && !atlas.meta.animations["f2"]) {
         flipX = -1;
       }
 
-      if ((animMode === "farm" || subcat === SUBCAT_BUILDING_FARM) && anim.frames.length >= 22) {
+      if (effectiveMode === "farm" && anim.frames.length >= 22) {
         // Canonical `IsoElement.as:1065-1111`: 45-frame farm SWF timeline
         // 0=empty, 1..20=male sowing, 21..42=female sowing, 43=male ready, 44=female ready
         if (bState === "working_male") {
@@ -1607,17 +1620,14 @@ export class IsoRenderer {
         } else {
           frameKey = anim.frames[0]!;
         }
-      } else if (
-        (animMode === "tree" || subcat === SUBCAT_RESOURCE_TREE || BIOME_TREE_SPRITES.has(vis.data.imgName)) &&
-        anim.frames.length > 1
-      ) {
+      } else if (effectiveMode === "tree" && anim.frames.length > 1) {
         // Canonical `IsoElement.as`: tree frame corresponds to biome skin index
         const idx = Math.abs(vis.data.biomeIndex ?? 0) % anim.frames.length;
         frameKey = anim.frames[idx]!;
-      } else if ((animMode === "ranch" || subcat === SUBCAT_BUILDING_RANCH) && anim.frames.length > 1) {
+      } else if (effectiveMode === "ranch" && anim.frames.length > 1) {
         const idx = Math.min(anim.frames.length - 1, Math.max(0, vis.data.garrisonCount ?? 0));
         frameKey = anim.frames[idx]!;
-      } else if ((animMode === "loop" || bState === "loop") && anim.frames.length > 1) {
+      } else if (effectiveMode === "loop" && anim.frames.length > 1) {
         // Canonical nested-animated buildings (Dragon Nest 1233_criadero, Monster Nest 1255_monsternest, etc.)
         vis.animElapsed += dtSec;
         const fps = Math.max(4, Math.min(30, atlas.meta.fps || 14));
