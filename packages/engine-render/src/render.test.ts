@@ -1500,4 +1500,189 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
 
     renderer.destroy();
   });
+
+  it("clamps renderAlpha, guards NaN, and resets renderAlpha to 1 on clearEntities()", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+
+    expect(renderer.getRenderAlpha()).toBe(1);
+
+    renderer.setRenderAlpha(-0.5);
+    expect(renderer.getRenderAlpha()).toBe(0);
+
+    renderer.setRenderAlpha(2.5);
+    expect(renderer.getRenderAlpha()).toBe(1);
+
+    renderer.setRenderAlpha(0.35);
+    expect(renderer.getRenderAlpha()).toBeCloseTo(0.35, 6);
+
+    renderer.setRenderAlpha(Number.NaN);
+    expect(renderer.getRenderAlpha()).toBe(1);
+
+    renderer.setRenderAlpha(0.4);
+    expect(renderer.getRenderAlpha()).toBeCloseTo(0.4, 6);
+
+    renderer.clearEntities();
+    expect(renderer.getRenderAlpha()).toBe(1);
+
+    renderer.destroy();
+  });
+
+  it("keeps renderAlpha interpolation coherent across createEntityVisual, setEntities, and onRenderFrame", async () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          container: { x: number; y: number; zIndex: number };
+        }
+      >;
+      onRenderFrame: () => void;
+    };
+
+    const farmRect = { x: 0, y: 0, w: 108, h: 80, anchorX: 54, anchorY: 60 };
+    const farmAtlas: LoadedSpriteAtlas = {
+      id: "granja_async",
+      meta: {
+        id: "granja_async",
+        fps: 24,
+        atlasImage: "sprites/granja_async.webp",
+        atlasWidth: 256,
+        atlasHeight: 256,
+        rootFrames: 1,
+        animMode: "farm",
+        frames: { f0: farmRect },
+        animations: { f1: { frames: ["f0"], loop: true } }
+      },
+      source: Texture.EMPTY.source,
+      textures: new Map([["f0", { texture: Texture.EMPTY, rect: farmRect }]]),
+      lastUsedAt: 0
+    };
+
+    vi.spyOn(renderer.atlasLoader, "load").mockImplementation(async (id) =>
+      id === "granja_async" ? farmAtlas : null
+    );
+
+    const movingUnit: RenderEntityData = {
+      uid: 901,
+      itemId: 508,
+      imgName: "arquero_test",
+      name: "Archer",
+      type: "u",
+      tx: 51,
+      ty: 50,
+      prevTx: 50,
+      prevTy: 50,
+      width: 1,
+      height: 1,
+      orientation: 1,
+      animState: 1,
+      hp: 100,
+      maxHp: 100,
+      flying: false
+    };
+
+    const building: RenderEntityData = {
+      uid: 902,
+      itemId: 26,
+      imgName: "ayuntamiento_test",
+      name: "Town Hall",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      prevTx: 49,
+      prevTy: 50,
+      width: 3,
+      height: 3,
+      orientation: 0,
+      animState: 0,
+      hp: 500,
+      maxHp: 500,
+      flying: false
+    };
+
+    // 1. Initial creation via setEntities honors current renderAlpha=0.25 for units, keeps buildings fixed
+    renderer.setRenderAlpha(0.25);
+    renderer.setEntities([movingUnit, building]);
+
+    const unitVis = internal.visuals.get(901)!;
+    const bldgVis = internal.visuals.get(902)!;
+    const expectedUnit25 = tileToScreen(50.25, 50);
+    const expectedBldgPos = tileToScreen(50, 50);
+
+    expect(unitVis.container.x).toBeCloseTo(expectedUnit25.x, 5);
+    expect(unitVis.container.y).toBeCloseTo(expectedUnit25.y, 5);
+    expect(unitVis.container.zIndex).toBeCloseTo(100390.0025, 4);
+
+    expect(bldgVis.container.x).toBe(expectedBldgPos.x);
+    expect(bldgVis.container.y).toBe(expectedBldgPos.y + ISO_TILE_HEIGHT * 0.5);
+    expect(bldgVis.container.zIndex).toBe(98000);
+
+    // 2. Sub-tick onRenderFrame without new setEntities smoothly advances unit to alpha=0.75
+    renderer.camera.centerOnTile(50, 50);
+    renderer.setRenderAlpha(0.75);
+    internal.onRenderFrame();
+
+    const expectedUnit75 = tileToScreen(50.75, 50);
+    expect(unitVis.container.x).toBeCloseTo(expectedUnit75.x, 5);
+    expect(unitVis.container.y).toBeCloseTo(expectedUnit75.y, 5);
+    expect(unitVis.container.zIndex).toBeCloseTo(100890.0075, 4);
+    expect(bldgVis.container.x).toBe(expectedBldgPos.x);
+    expect(bldgVis.container.y).toBe(expectedBldgPos.y + ISO_TILE_HEIGHT * 0.5);
+
+    // 3. Recreating unit (e.g., flying false -> true) preserves renderAlpha=0.4 instead of snapping to 1
+    renderer.setRenderAlpha(0.4);
+    renderer.setEntities([{ ...movingUnit, flying: true }, building]);
+
+    const recreatedUnitVis = internal.visuals.get(901)!;
+    const expectedUnit40 = tileToScreen(50.4, 50);
+    expect(recreatedUnitVis.container.x).toBeCloseTo(expectedUnit40.x, 5);
+    expect(recreatedUnitVis.container.y).toBeCloseTo(expectedUnit40.y, 5);
+    expect(recreatedUnitVis.container.zIndex).toBeCloseTo(100540.004, 4);
+
+    // 4. Async farm atlas load during onRenderFrame applies -20000 ground zIndex while staying at discrete (tx, ty)
+    const asyncFarm: RenderEntityData = {
+      uid: 903,
+      itemId: 10,
+      imgName: "granja_async",
+      name: "Async Farm",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      prevTx: 49,
+      prevTy: 50,
+      width: 3,
+      height: 3,
+      orientation: 0,
+      animState: 0,
+      hp: 200,
+      maxHp: 200,
+      flying: false
+    };
+    renderer.setRenderAlpha(0.3);
+    renderer.setEntities([{ ...movingUnit, flying: true }, asyncFarm]);
+    const farmVis = internal.visuals.get(903)!;
+    expect(farmVis.container.zIndex).toBe(98000);
+
+    internal.onRenderFrame();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(farmVis.container.zIndex).toBe(78000);
+    expect(farmVis.container.x).toBe(expectedBldgPos.x);
+    expect(farmVis.container.y).toBe(expectedBldgPos.y + ISO_TILE_HEIGHT * 0.5);
+
+    // 5. NaN alpha never corrupts entity coordinates
+    renderer.setRenderAlpha(Number.NaN);
+    renderer.setEntities([{ ...movingUnit, flying: true }]);
+    const finiteUnitVis = internal.visuals.get(901)!;
+    expect(Number.isFinite(finiteUnitVis.container.x)).toBe(true);
+    expect(Number.isFinite(finiteUnitVis.container.y)).toBe(true);
+    expect(Number.isFinite(finiteUnitVis.container.zIndex)).toBe(true);
+
+    renderer.destroy();
+  });
 });
+
