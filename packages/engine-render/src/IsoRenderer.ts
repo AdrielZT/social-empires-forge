@@ -630,7 +630,11 @@ export class IsoRenderer {
   }
 
   setRenderAlpha(alpha: number): void {
-    this.renderAlpha = Math.max(0, Math.min(1, alpha));
+    this.renderAlpha = Number.isNaN(alpha) ? 1 : Math.max(0, Math.min(1, alpha));
+  }
+
+  getRenderAlpha(): number {
+    return this.renderAlpha;
   }
 
   setProjectiles(list: readonly RenderProjectileData[]): void {
@@ -1214,6 +1218,7 @@ export class IsoRenderer {
     this.selectedUids.clear();
     this.hoveredEntityUid = null;
     this.projectiles = [];
+    this.renderAlpha = 1;
     if (this.hadProjectiles) {
       this.projectileLayer.clear();
       this.hadProjectiles = false;
@@ -1249,7 +1254,7 @@ export class IsoRenderer {
           existing.lastFrameKey = "";
           existing.sprite.texture = Texture.EMPTY;
         }
-        this.positionEntityVisual(existing, this.renderAlpha);
+        this.positionEntityVisual(existing);
         this.updateStatusOverlays(existing);
       } else {
         this.createEntityVisual(ent);
@@ -1326,7 +1331,7 @@ export class IsoRenderer {
     };
 
     this.visuals.set(ent.uid, vis);
-    this.positionEntityVisual(vis, 1);
+    this.positionEntityVisual(vis);
     if (selectionRing.visible) this.drawSelectionRing(vis);
     this.updateStatusOverlays(vis);
     if (vis.atlas) this.updateSpriteAnimation(vis, 0);
@@ -1338,10 +1343,17 @@ export class IsoRenderer {
    * - Buildings (`type === "b"`) anchor their south footprint corner at `(pos.x, pos.y + 27)`.
    * - Ground-layer buildings (`groundLayer` / `animMode === "farm"`) subtract `20000` from zIndex so units walk cleanly on top.
    */
-  private positionEntityVisual(vis: EntityVisual, alpha: number): void {
+  private positionEntityVisual(vis: EntityVisual, alpha = this.renderAlpha): void {
     const { tx, ty, prevTx, prevTy, width, height, type, groundLayer } = vis.data;
-    const itx = prevTx !== undefined ? prevTx + (tx - prevTx) * alpha : tx;
-    const ity = prevTy !== undefined ? prevTy + (ty - prevTy) * alpha : ty;
+    const clampedAlpha = Number.isNaN(alpha) ? 1 : Math.max(0, Math.min(1, alpha));
+    const itx =
+      type === "u" && prevTx !== undefined && Number.isFinite(prevTx)
+        ? prevTx + (tx - prevTx) * clampedAlpha
+        : tx;
+    const ity =
+      type === "u" && prevTy !== undefined && Number.isFinite(prevTy)
+        ? prevTy + (ty - prevTy) * clampedAlpha
+        : ty;
     const pos = tileToScreen(itx, ity);
     const nextX = pos.x;
     const nextY = type === "u" ? pos.y : pos.y + ISO_TILE_HEIGHT * 0.5;
@@ -1651,7 +1663,7 @@ export class IsoRenderer {
 
     for (const vis of this.visuals.values()) {
       if (vis.data.type === "u") {
-        this.positionEntityVisual(vis, this.renderAlpha);
+        this.positionEntityVisual(vis);
       }
       const cx = vis.container.x;
       const cy = vis.container.y;
@@ -1665,14 +1677,14 @@ export class IsoRenderer {
         const cached = this.atlasLoader.getIfLoaded(vis.data.imgName);
         if (cached) {
           vis.atlas = cached;
-          if (vis.data.type === "b") this.positionEntityVisual(vis, 1);
+          if (vis.data.type === "b") this.positionEntityVisual(vis);
         } else if (!vis.loadingAtlas && vis.data.imgName) {
           vis.loadingAtlas = true;
           void this.atlasLoader.load(vis.data.imgName).then((loaded) => {
             vis.atlas = loaded;
             vis.loadingAtlas = false;
             if (loaded && vis.data.type === "b" && this.visuals.get(vis.data.uid) === vis) {
-              this.positionEntityVisual(vis, 1);
+              this.positionEntityVisual(vis);
             }
           });
         }

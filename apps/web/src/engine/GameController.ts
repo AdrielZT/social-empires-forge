@@ -328,7 +328,7 @@ export class GameController {
     this.renderer.setOwnedExpansions(useGameStore.getState().expansions);
     void this.renderer.setBiome(useGameStore.getState().activeBiome);
     this.renderer.camera.centerOnTile(50, 50);
-    this.syncRendererSnapshot(1);
+    this.syncRendererSnapshot();
     void this.renderer.preloadSprites(preloadNames);
   }
 
@@ -771,7 +771,7 @@ export class GameController {
     });
 
     // Important: sync visuals BEFORE setting selection so unit ellipses render cleanly
-    this.syncRendererSnapshot(1);
+    this.syncRendererSnapshot();
     this.renderer.setSelectedEntities(deployedUids);
     this.handleBoxSelect(deployedUids);
     if (deployedUids.length > 0) {
@@ -840,7 +840,7 @@ export class GameController {
       lootXp: 0,
       finished: null
     });
-    this.syncRendererSnapshot(1);
+    this.syncRendererSnapshot();
     this.renderer.setSelectedEntities(deployed);
     this.handleBoxSelect(deployed);
     void this.renderer.preloadSprites(preloadNames);
@@ -966,7 +966,7 @@ export class GameController {
     });
     this.applyContextualMusic(visitTrack, 600, true);
     this.renderer.camera.centerOnTile(50, 50);
-    this.syncRendererSnapshot(1);
+    this.syncRendererSnapshot();
     void this.renderer.preloadSprites(preloadNames);
     void this.audio.playSfx(SFX_NAMES.newTown, 0.7);
     this.notify(
@@ -1051,7 +1051,7 @@ export class GameController {
       this.renderer.spawnFloatingText(tx, ty, `+${def.xp} XP`, 0x38bdf8);
       store.setPlacingItemId(null);
       this.renderer.setPlacementPreview(null);
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1212,7 +1212,7 @@ export class GameController {
           );
         }
       }
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1222,7 +1222,7 @@ export class GameController {
       const mins = COLLECT_MINUTES[Math.max(0, Math.min(3, cpIndex - 1))] ?? 5;
       this.renderer.spawnFloatingText(tx, ty, `⏱ ${mins < 60 ? `${mins}m` : `${mins / 60}h`}`, 0x38bdf8);
       this.refreshSelectedSummary();
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
       void uid;
     }
   }
@@ -1271,7 +1271,7 @@ export class GameController {
         }
       }
       this.refreshSelectedSummary();
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1290,7 +1290,7 @@ export class GameController {
         if (isVillagerEntity(ent)) this.battle.setUnitsStance([ent.uid], "stand");
         this.renderer.spawnFloatingText(spot.tx, spot.ty, `${ent.name}!`, 0x4ade80);
       }
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1341,7 +1341,7 @@ export class GameController {
               : store.locale === "es" ? "Oro" : "Gold";
       this.renderer.spawnFloatingText(tx, ty, `+${info.effectiveAmount} ${resLabel}`, 0xfacc15);
       this.refreshSelectedSummary();
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1411,7 +1411,7 @@ export class GameController {
       if (refund.amount > 0) {
         this.renderer.spawnFloatingText(tx, ty, `+${refund.amount}`, 0xfacc15);
       }
-      this.syncRendererSnapshot(1);
+      this.syncRendererSnapshot();
     }
   }
 
@@ -1862,7 +1862,7 @@ export class GameController {
 
     this.renderer.setRenderAlpha(alpha);
     if (ticked) {
-      this.syncRendererSnapshot(alpha);
+      this.syncRendererSnapshot();
     }
 
     const now = performance.now();
@@ -1991,7 +1991,7 @@ export class GameController {
                 }
               }
               this.refreshSelectedSummary();
-              this.syncRendererSnapshot(1);
+              this.syncRendererSnapshot();
             });
           }
           break;
@@ -2251,7 +2251,7 @@ export class GameController {
     };
   }
 
-  private syncRendererSnapshot(_alpha: number): void {
+  private syncRendererSnapshot(): void {
     if (!this.battle) return;
     const renderList: RenderEntityData[] = [];
     const store = useGameStore.getState();
