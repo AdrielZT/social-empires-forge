@@ -164,4 +164,123 @@ describe("sef-server Phase 2 & 3 Authoritative API", () => {
 
     await app.close();
   });
+
+  it("supports explicit activeMapIndex and switch_map propagation across /api/commands batches", async () => {
+    const app = await createServer({ dbPath: ":memory:" });
+    const initMap = await app.inject({ method: "GET", url: "/api/maps/initial1407" });
+    const baseSave = initMap.json();
+    const pid = "emp_multimap_api";
+
+    const twoMapSave = {
+      ...baseSave,
+      playerInfo: {
+        ...baseSave.playerInfo,
+        pid,
+        name: "Imperio Original",
+        default_map: 0,
+        map_names: ["Imperio Original", "Campamento Base"]
+      },
+      maps: [
+        {
+          ...structuredClone(baseSave.maps[0]),
+          id: 0,
+          level: 2,
+          coins: 500,
+          wood: 500,
+          items: []
+        },
+        {
+          ...structuredClone(baseSave.maps[0]),
+          id: 1,
+          race: "t",
+          level: 8,
+          coins: 4200,
+          wood: 600,
+          items: []
+        }
+      ]
+    };
+
+    const importRes = await app.inject({
+      method: "POST",
+      url: "/api/saves/import",
+      payload: twoMapSave
+    });
+    expect(importRes.statusCode).toBe(200);
+
+    // 1. Explicit activeMapIndex=1 only mutates maps[1]
+    const buyMap1Res = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        pid,
+        packetId: "pkt-mm-buy-1",
+        tries: 1,
+        timestamp: 3000,
+        activeMapIndex: 1,
+        commands: [{ cmd: "buy", args: [1, 46, 46, 0] }]
+      }
+    });
+    expect(buyMap1Res.statusCode).toBe(200);
+    const buyMap1Body = buyMap1Res.json();
+    expect(buyMap1Body.result).toBe("ok");
+    expect(buyMap1Body.save.maps[0].items).toHaveLength(0);
+    expect(buyMap1Body.save.maps[0].wood).toBe(500);
+    expect(buyMap1Body.save.maps[1].items).toHaveLength(1);
+    expect(buyMap1Body.save.maps[1].wood).toBe(570);
+
+    // 2. Batch starting on activeMapIndex=0 switches to 1, renames map 1, and buys on map 1
+    const switchBatchRes = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        pid,
+        packetId: "pkt-mm-switch-batch",
+        tries: 1,
+        timestamp: 3001,
+        activeMapIndex: 0,
+        commands: [
+          { cmd: "switch_map", args: [1] },
+          { cmd: "name_map", args: ["Bastion Troll"] },
+          { cmd: "buy", args: [1, 48, 48, 0] }
+        ]
+      }
+    });
+    expect(switchBatchRes.statusCode).toBe(200);
+    const switchBody = switchBatchRes.json();
+    expect(switchBody.result).toBe("ok");
+    expect(switchBody.appliedCount).toBe(3);
+    expect(switchBody.save.playerInfo.default_map).toBe(1);
+    expect(switchBody.save.playerInfo.name).toBe("Imperio Original");
+    expect(switchBody.save.playerInfo.map_names[1]).toBe("Bastion Troll");
+    expect(switchBody.save.maps[0].items).toHaveLength(0);
+    expect(switchBody.save.maps[1].items).toHaveLength(2);
+    expect(switchBody.save.maps[1].wood).toBe(540);
+
+    const listRes = await app.inject({ method: "GET", url: "/api/saves" });
+    const summary = (listRes.json().players as { pid: string; level: number; coins: number }[]).find(
+      (p) => p.pid === pid
+    );
+    expect(summary?.level).toBe(8);
+    expect(summary?.coins).toBe(4200);
+
+    // 3. Invalid switch_map index returns desync and preserves default_map=1
+    const badSwitchRes = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        pid,
+        packetId: "pkt-mm-switch-bad",
+        tries: 1,
+        timestamp: 3002,
+        commands: [{ cmd: "switch_map", args: [99] }]
+      }
+    });
+    expect(badSwitchRes.statusCode).toBe(200);
+    const badSwitchBody = badSwitchRes.json();
+    expect(badSwitchBody.result).toBe("desync");
+    expect(badSwitchBody.save.playerInfo.default_map).toBe(1);
+
+    await app.close();
+  });
 });

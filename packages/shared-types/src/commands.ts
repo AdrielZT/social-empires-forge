@@ -12,6 +12,7 @@ export const CommandBatchRequestSchema = z.object({
   tries: z.number().int().min(1).default(1),
   timestamp: z.number(),
   adminMode: z.boolean().optional().default(false),
+  activeMapIndex: z.number().int().min(0).optional(),
   commands: z.array(CommandPayloadSchema)
 });
 export type CommandBatchRequest = z.infer<typeof CommandBatchRequestSchema>;

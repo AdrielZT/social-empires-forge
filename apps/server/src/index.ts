@@ -304,9 +304,17 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
     players: saveRepo.listPlayers()
   }));
 
-  app.post<{ Body: { name?: string } }>("/api/saves", async (req) => {
+  app.post<{ Body: { name?: string; activeMapIndex?: number } }>("/api/saves", async (req, reply) => {
     const name = req.body?.name ?? "Imperio Clásico";
-    const created = saveRepo.createNewEmpire(name, getInitialTemplate());
+    const rawIdx = req.body?.activeMapIndex;
+    let activeMapIndex: number | undefined;
+    if (rawIdx !== undefined) {
+      if (typeof rawIdx !== "number" || !Number.isInteger(rawIdx) || rawIdx < 0) {
+        return reply.code(400).send({ error: "Invalid activeMapIndex" });
+      }
+      activeMapIndex = rawIdx;
+    }
+    const created = saveRepo.createNewEmpire(name, getInitialTemplate(), activeMapIndex);
     return { save: created };
   });
 
@@ -354,13 +362,15 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
       return reply.code(404).send({ error: `Unknown empire pid: ${batch.pid}` });
     }
 
+    let currentMapIndex = batch.activeMapIndex;
     const ctx: CommandExecutionContext = {
       itemsById,
       levels,
       expansionPrices,
       globals,
       nowSec,
-      adminMode: batch.adminMode
+      adminMode: batch.adminMode,
+      activeMapIndex: currentMapIndex
     };
 
     const allEvents: CommandSideEvent[] = [];
@@ -368,19 +378,25 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
     let firstError: string | undefined;
 
     for (const cmdPayload of batch.commands) {
+      ctx.activeMapIndex = currentMapIndex;
       const res = applyCommand(save, cmdPayload, ctx);
       if (!res.ok) {
         firstError = res.error ?? `Command ${cmdPayload.cmd} failed`;
         break;
       }
       appliedCount += 1;
+      for (const ev of res.events) {
+        if (ev.type === "map_switched") {
+          currentMapIndex = ev.mapIndex;
+        }
+      }
       allEvents.push(...res.events);
     }
 
     // PR #48 fix: persist successfully applied state even if a later command in batch desynced
     if (appliedCount > 0) {
       save.playerInfo.last_logged_in = nowSec;
-      saveRepo.save(save, false);
+      saveRepo.save(save, false, currentMapIndex);
     }
 
     const response: CommandBatchResponse = {

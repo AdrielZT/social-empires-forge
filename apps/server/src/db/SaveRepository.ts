@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { SaveFileSchema, type CommandBatchResponse, type SaveFile } from "@sef/shared-types";
+import { getActiveMap, resolveActiveMapIndex } from "@sef/engine-sim";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
@@ -91,34 +92,40 @@ export class SaveRepository {
     }
   }
 
-  createNewEmpire(name: string, initialTemplate: SaveFile): SaveFile {
+  createNewEmpire(name: string, initialTemplate: SaveFile, activeMapIndex?: number): SaveFile {
     const pid = `emp_${crypto.randomBytes(6).toString("hex")}`;
     const now = Math.floor(Date.now() / 1000);
     const cloned = structuredClone(initialTemplate);
     cloned.playerInfo.pid = pid;
     cloned.playerInfo.name = name.trim() || "Emperador";
     cloned.playerInfo.last_logged_in = now;
-    if (cloned.maps[0]) {
-      cloned.maps[0].timestamp = now;
+    for (const map of cloned.maps) {
+      map.timestamp = now;
     }
-    this.save(cloned, true);
+    if (activeMapIndex !== undefined) {
+      const resolvedIdx = resolveActiveMapIndex(cloned, activeMapIndex);
+      if (resolvedIdx >= 0) {
+        cloned.playerInfo.default_map = resolvedIdx;
+      }
+    }
+    this.save(cloned, true, activeMapIndex);
     return cloned;
   }
 
-  importSave(rawSave: unknown): SaveFile {
+  importSave(rawSave: unknown, activeMapIndex?: number): SaveFile {
     const parsed = SaveFileSchema.parse(rawSave);
     if (!parsed.playerInfo.pid || parsed.playerInfo.pid === "0") {
       parsed.playerInfo.pid = `imp_${crypto.randomBytes(6).toString("hex")}`;
     }
-    this.save(parsed, true);
+    this.save(parsed, true, activeMapIndex);
     return parsed;
   }
 
-  save(saveFile: SaveFile, forceBackup = false): void {
+  save(saveFile: SaveFile, forceBackup = false, activeMapIndex?: number): void {
     const pid = String(saveFile.playerInfo.pid);
-    const map0 = saveFile.maps[0];
-    const level = map0?.level ?? 1;
-    const coins = map0?.coins ?? 0;
+    const activeMap = getActiveMap(saveFile, activeMapIndex);
+    const level = activeMap?.level ?? 1;
+    const coins = activeMap?.coins ?? 0;
     const cash = saveFile.playerInfo.cash ?? 0;
     const now = Math.floor(Date.now() / 1000);
     const serialized = JSON.stringify(saveFile);
