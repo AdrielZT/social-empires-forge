@@ -6,8 +6,10 @@ import {
   isPlayableExpansion,
   ISO_TILE_HEIGHT,
   ISO_TILE_WIDTH,
+  MAP_SIZE_TILES,
   screenToTile,
   tileToScreen,
+  type Locale,
   type SpriteAtlasMetadata,
   type SpriteFrameRect,
   type TerrainSkin
@@ -16,6 +18,20 @@ import { AtlasLoader, type LoadedSpriteAtlas } from "./AtlasLoader.js";
 import { CameraController } from "./CameraController.js";
 
 export type BuildingAnimMode = NonNullable<SpriteAtlasMetadata["animMode"]>;
+
+export interface ExpansionSignLabels {
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+export const EXPANSION_SIGN_LABELS: Readonly<Record<Locale, ExpansionSignLabels>> = {
+  es: { title: "EN VENTA", subtitle: "Clic para comprar" },
+  en: { title: "FOR SALE", subtitle: "Click to Buy" }
+};
+
+export function getExpansionSignLabels(locale: Locale): ExpansionSignLabels {
+  return EXPANSION_SIGN_LABELS[locale] ?? EXPANSION_SIGN_LABELS.es;
+}
 
 export interface RenderEntityData {
   uid: number;
@@ -497,6 +513,7 @@ export class IsoRenderer {
   private showPurchaseMarkers = true;
   private hoveredExpansionId: number | null = null;
   private currentBiome: TerrainSkin = "terreno";
+  private locale: Locale = "es";
   private showGrid = false;
   private boxSelectDefault = false;
   private selectedUids = new Set<number>();
@@ -635,6 +652,18 @@ export class IsoRenderer {
 
   getRenderAlpha(): number {
     return this.renderAlpha;
+  }
+
+  setLocale(locale: Locale): void {
+    if (this.locale === locale) return;
+    this.locale = locale;
+    if (this.terrainSprites.length > 0) {
+      this.refreshTerrainVisuals();
+    }
+  }
+
+  getLocale(): Locale {
+    return this.locale;
   }
 
   setProjectiles(list: readonly RenderProjectileData[]): void {
@@ -1075,6 +1104,7 @@ export class IsoRenderer {
 
     if (!this.showPurchaseMarkers) return;
 
+    const signLabels = getExpansionSignLabels(this.locale);
     const purchasable = new Set(getPurchasableExpansionIds(Array.from(this.ownedExpansions)));
 
     for (const slot of this.terrainSprites) {
@@ -1120,7 +1150,7 @@ export class IsoRenderer {
       sign.addChild(bg);
 
       const title = new Text({
-        text: "EN VENTA",
+        text: signLabels.title,
         style: {
           fontFamily: "Nunito, Arial Rounded MT Bold, sans-serif",
           fontSize: 13,
@@ -1133,7 +1163,7 @@ export class IsoRenderer {
       sign.addChild(title);
 
       const sub = new Text({
-        text: "Clic para comprar",
+        text: signLabels.subtitle,
         style: {
           fontFamily: "Nunito, sans-serif",
           fontSize: 9.5,
@@ -2219,7 +2249,7 @@ export class IsoRenderer {
 
   private drawHoverOverlay(tx: number, ty: number): void {
     this.hoverLayer.clear();
-    if (tx < 0 || ty < 0 || tx >= 100 || ty >= 100) {
+    if (tx < 0 || ty < 0 || tx >= MAP_SIZE_TILES || ty >= MAP_SIZE_TILES) {
       this.ghostSprite.visible = false;
       this.spellPreviewSprite.visible = false;
       return;
@@ -2320,10 +2350,11 @@ export class IsoRenderer {
         // 2. Tightened visual body core (trims wide transparent padding and tall spire overhangs)
         const fullW = Math.abs(sp.width);
         const fullH = Math.abs(sp.height);
+        const effAnchorX = sp.scale.x < 0 ? 1 - sp.anchor.x : sp.anchor.x;
         const padX = fullW * 0.3;
         const padTop = fullH * 0.25;
-        const x0 = vis.container.x - fullW * sp.anchor.x + padX;
-        const x1 = vis.container.x + fullW * (1 - sp.anchor.x) - padX;
+        const x0 = vis.container.x - fullW * effAnchorX + padX;
+        const x1 = vis.container.x + fullW * (1 - effAnchorX) - padX;
         const y0 = vis.container.y - fullH * sp.anchor.y + padTop;
         const y1 = vis.container.y + fullH * (1 - sp.anchor.y) - fullH * 0.05;
         if (x1 > x0 && y1 > y0 && wx >= x0 && wx <= x1 && wy >= y0 && wy <= y1) {

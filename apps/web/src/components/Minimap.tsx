@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { EXPANSION_GRID_DIM, EXPANSION_SIZE_TILES } from "@sef/shared-types";
+import { EXPANSION_GRID_DIM, EXPANSION_SIZE_TILES, MAP_SIZE_TILES } from "@sef/shared-types";
 import type { GameController } from "../engine/GameController.js";
 import { useGameStore } from "../store/gameStore.js";
 
@@ -34,8 +34,8 @@ export function Minimap(props: { controller: GameController | null }) {
       ctx.stroke();
 
       const project = (tx: number, ty: number) => ({
-        x: w / 2 + ((tx - ty) / 100) * (w / 2 - 6),
-        y: 6 + ((tx + ty) / 200) * (h - 12)
+        x: w / 2 + ((tx - ty) / MAP_SIZE_TILES) * (w / 2 - 6),
+        y: 6 + ((tx + ty) / (MAP_SIZE_TILES * 2)) * (h - 12)
       });
 
       // Owned expansions
@@ -47,9 +47,9 @@ export function Minimap(props: { controller: GameController | null }) {
         const x0 = col * EXPANSION_SIZE_TILES;
         const y0 = row * EXPANSION_SIZE_TILES;
         const p0 = project(x0, y0);
-        const p1 = project(x0 + 20, y0);
-        const p2 = project(x0 + 20, y0 + 20);
-        const p3 = project(x0, y0 + 20);
+        const p1 = project(x0 + EXPANSION_SIZE_TILES, y0);
+        const p2 = project(x0 + EXPANSION_SIZE_TILES, y0 + EXPANSION_SIZE_TILES);
+        const p3 = project(x0, y0 + EXPANSION_SIZE_TILES);
         ctx.beginPath();
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
@@ -105,10 +105,10 @@ export function Minimap(props: { controller: GameController | null }) {
     const r = cvs.getBoundingClientRect();
     const nx = (e.clientX - r.left - r.width / 2) / (r.width / 2 - 6);
     const ny = (e.clientY - r.top - 6) / (r.height - 12);
-    const sum = ny * 200;
-    const diff = nx * 100;
-    const tx = Math.max(0, Math.min(99, (sum + diff) * 0.5));
-    const ty = Math.max(0, Math.min(99, (sum - diff) * 0.5));
+    const sum = ny * (MAP_SIZE_TILES * 2);
+    const diff = nx * MAP_SIZE_TILES;
+    const tx = Math.max(0, Math.min(MAP_SIZE_TILES - 1, (sum + diff) * 0.5));
+    const ty = Math.max(0, Math.min(MAP_SIZE_TILES - 1, (sum - diff) * 0.5));
     if (smooth) ctrl.renderer.camera.smoothCenterOnTile(tx, ty);
     else ctrl.renderer.camera.centerOnTile(tx, ty);
   };

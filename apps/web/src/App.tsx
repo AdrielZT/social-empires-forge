@@ -115,6 +115,10 @@ export function App() {
   }, [showGrid]);
 
   useEffect(() => {
+    controllerRef.current?.renderer.setLocale(locale);
+  }, [locale]);
+
+  useEffect(() => {
     if (playMode === "village") {
       controllerRef.current?.renderer.setBoxSelectDefault(cursorTool === "box_select");
     } else if (playMode === "visit") {
