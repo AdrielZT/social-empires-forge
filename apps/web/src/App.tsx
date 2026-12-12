@@ -506,7 +506,7 @@ export function App() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="se-ornate-frame pointer-events-none absolute left-1/2 bottom-44 z-30 -translate-x-1/2 rounded-xl px-4 py-1.5 text-xs font-black text-[#3a1f07]">
+        <div className="se-ornate-frame pointer-events-none absolute left-1/2 bottom-44 z-[60] -translate-x-1/2 rounded-xl px-4 py-1.5 text-xs font-black text-[#3a1f07]">
           {toast}
         </div>
       )}
