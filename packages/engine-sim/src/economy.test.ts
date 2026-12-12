@@ -679,3 +679,388 @@ describe("B3-02: Storage store_item and place_stored_item", () => {
     expect("1" in save.maps[1]!.store).toBe(false);
   });
 });
+
+describe("B3-04: Uniform ctx.adminMode semantics across applyCommand", () => {
+  it("charges 0 resources even when balances are abundant across formerly opportunistic commands, expand, and farm collect_new", () => {
+    const house1 = makeItem({ id: 1, name: "House I", type: "b", subcatFunctional: 111, cost: 300, costType: "w", upgradesTo: 2 });
+    const house2 = makeItem({ id: 2, name: "House II", type: "b", subcatFunctional: 111, cost: 400, costType: "w" });
+    const barracks = makeItem({ id: 28, name: "Barracks", type: "b", subcatFunctional: 311, cost: 500, costType: "g" });
+    const castle = makeItem({ id: 99, name: "Castle", type: "b", subcatFunctional: 134, minLevel: 25, cost: 1000, costType: "g" });
+    const knight = makeItem({ id: 508, name: "Knight", type: "u", subcatFunctional: 78, cost: 200, costType: "g", population: 1 });
+    const cashHero = makeItem({ id: 533, name: "Cash Hero", type: "u", subcatFunctional: 78, cost: 0, costUnitCash: 15, population: 1 });
+    const farm = makeItem({ id: 10, name: "Farm", type: "b", subcatFunctional: 122, collect: 60, collectType: "f" });
+
+    const adminCtx = makeCtx([house1, house2, barracks, castle, knight, cashHero, farm], {
+      adminMode: true,
+      expansionPrices: [{ coins: 4000, cash: 20 }, { coins: 8000, cash: 25 }]
+    });
+
+    const save = makeSave({
+      level: 2,
+      coins: 250_000,
+      wood: 50_000,
+      stone: 50_000,
+      food: 50_000,
+      items: [
+        [1, 45, 45, 0, 0, 0, [], {}],
+        [28, 47, 47, 0, 0, 0, [], {}],
+        [10, 49, 49, 0, 0, 0, [500], {}]
+      ]
+    });
+    save.playerInfo.cash = 200;
+    save.privateState.mana = 80;
+
+    const assertBalancesUnchanged = (expectedFood = 50_000) => {
+      expect(save.maps[0]!.coins).toBe(250_000);
+      expect(save.maps[0]!.wood).toBe(50_000);
+      expect(save.maps[0]!.stone).toBe(50_000);
+      expect(save.maps[0]!.food).toBe(expectedFood);
+      expect(save.playerInfo.cash).toBe(200);
+      expect(save.privateState.mana).toBe(80);
+    };
+
+    expect(applyCommand(save, { cmd: "buy", args: [508, 51, 51, 0] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "buy_cash", args: [533, 52, 52, 0] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "upgrade", args: [45, 45, 1] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "push_queue_unit", args: [47, 47, 28, 508] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "unlock_building", args: [99] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "activate_dragon", args: [0] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+    expect(applyCommand(save, { cmd: "activate_dragon", args: [1] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+    expect(applyCommand(save, { cmd: "buy_step_dragon", args: [] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "activate_monster", args: [0] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+    expect(applyCommand(save, { cmd: "activate_monster", args: [1] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+    expect(applyCommand(save, { cmd: "buy_step_monster", args: [] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    expect(applyCommand(save, { cmd: "expand", args: [7, 0] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+    expect(applyCommand(save, { cmd: "expand", args: [8, 1] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged();
+
+    // Farm collect_new in adminMode: grants farm food, spends 0 replant wood, does not eject garrisoned farmer
+    expect(applyCommand(save, { cmd: "collect_new", args: [49, 49, 10] }, adminCtx).ok).toBe(true);
+    assertBalancesUnchanged(50_060);
+    expect(save.maps[0]!.items[2]![6]).toEqual([500]);
+
+    // Even with 0 wood, adminMode farm collect_new does not eject the farmer
+    save.maps[0]!.wood = 0;
+    expect(applyCommand(save, { cmd: "collect_new", args: [49, 49, 10] }, adminCtx).ok).toBe(true);
+    expect(save.maps[0]!.wood).toBe(0);
+    expect(save.maps[0]!.food).toBe(50_120);
+    expect(save.maps[0]!.items[2]![6]).toEqual([500]);
+  });
+
+  it("supports adminMode (both at 0 balance and zero-debit at high balance) across commands that previously ignored adminMode while preserving User Mode checks", () => {
+    const barracks = makeItem({ id: 28, name: "Barracks", type: "b", subcatFunctional: 311 });
+    const userCtx = makeCtx([barracks], { adminMode: false });
+    const adminCtx = makeCtx([barracks], { adminMode: true });
+
+    // 1. At zero balance: User Mode rejects, Admin Mode succeeds
+    const emptySave = makeSave({
+      coins: 0,
+      wood: 0,
+      stone: 0,
+      food: 0,
+      items: [[28, 46, 46, 0, 0, 0, [], { queue: [508], queueStart: 900 }]]
+    });
+    emptySave.playerInfo.cash = 0;
+    emptySave.privateState = { mana: 0, potion: 0, deadHeroes: { "533": 1 } };
+
+    expect(applyCommand(emptySave, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "market_trade_resource", args: ["w", "sell", 100] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "trade_resource_b", args: ["s", "buy", 100] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "exchange_cash", args: [] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "speed_up_queue", args: [46, 46, 28, 3] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "unlock_skin", args: [2] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "buy_mana", args: [0] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "buy_mana", args: [1] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "buy_magic", args: [2, 500, "g"] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "use_magic", args: [2, 10] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "resurrect_hero", args: [533, 50, 50, "0", 500] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "resurrect_hero", args: [533, 50, 50, "1", 500] }, userCtx).ok).toBe(false);
+    expect(applyCommand(emptySave, { cmd: "buy_survival_map", args: ["arena_ice", 5000, "g"] }, userCtx).ok).toBe(false);
+
+    expect(applyCommand(emptySave, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, adminCtx).ok).toBe(true);
+    expect(emptySave.maps[0]!.wood).toBe(100);
+    expect(applyCommand(emptySave, { cmd: "trade_resource_b", args: ["s", "buy", 100] }, adminCtx).ok).toBe(true);
+    expect(emptySave.maps[0]!.stone).toBe(100);
+    emptySave.maps[0]!.wood = 0;
+    expect(applyCommand(emptySave, { cmd: "market_trade_resource", args: ["w", "sell", 100] }, adminCtx).ok).toBe(true);
+    expect(emptySave.maps[0]!.coins).toBeGreaterThan(0);
+
+    const coinsBeforeExchange = emptySave.maps[0]!.coins;
+    expect(applyCommand(emptySave, { cmd: "exchange_cash", args: [] }, adminCtx).ok).toBe(true);
+    expect(emptySave.maps[0]!.coins).toBe(coinsBeforeExchange + 2500);
+    expect(emptySave.playerInfo.cash).toBe(0);
+
+    expect(applyCommand(emptySave, { cmd: "speed_up_queue", args: [46, 46, 28, 3] }, adminCtx).ok).toBe(true);
+    expect(emptySave.maps[0]!.items[0]![7].queueStart).toBe(0);
+
+    expect(applyCommand(emptySave, { cmd: "unlock_skin", args: [2] }, adminCtx).ok).toBe(true);
+    expect((emptySave.privateState.unlockedSkins as Record<string, number>)["2"]).toBe(1);
+
+    expect(applyCommand(emptySave, { cmd: "buy_mana", args: [0] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(emptySave, { cmd: "buy_mana", args: [1] }, adminCtx).ok).toBe(true);
+    expect(emptySave.privateState.mana).toBe(10);
+
+    expect(applyCommand(emptySave, { cmd: "buy_magic", args: [2, 500, "g"] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(emptySave, { cmd: "use_magic", args: [2, 15] }, adminCtx).ok).toBe(true);
+    expect(emptySave.privateState.mana).toBe(10);
+    expect((emptySave.privateState.magics as Record<string, number>)["2"]).toBe(1);
+
+    expect(applyCommand(emptySave, { cmd: "resurrect_hero", args: [533, 50, 50, "1", 500] }, adminCtx).ok).toBe(true);
+    expect((emptySave.privateState.deadHeroes as Record<string, number>)["533"]).toBeUndefined();
+    expect(emptySave.privateState.potion).toBe(0);
+
+    expect(applyCommand(emptySave, { cmd: "buy_survival_map", args: ["arena_ice", 5000, "g"] }, adminCtx).ok).toBe(true);
+    expect((emptySave.privateState.survivalMaps as Record<string, number>)["arena_ice"]).toBe(1);
+
+    // 2. At abundant balance: Admin Mode charges 0; User Mode debits normally
+    const richAdminSave = makeSave({
+      coins: 50_000,
+      wood: 5_000,
+      stone: 5_000,
+      food: 5_000,
+      items: [[28, 46, 46, 0, 0, 0, [], { queue: [508], queueStart: 900 }]]
+    });
+    richAdminSave.playerInfo.cash = 100;
+    richAdminSave.privateState = { mana: 40, potion: 3, deadHeroes: { "533": 1, "534": 1 } };
+
+    expect(applyCommand(richAdminSave, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.maps[0]!.coins).toBe(50_000);
+    expect(richAdminSave.maps[0]!.wood).toBe(5_100);
+    expect(applyCommand(richAdminSave, { cmd: "market_trade_resource", args: ["w", "sell", 100] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.maps[0]!.wood).toBe(5_100);
+    expect(richAdminSave.maps[0]!.coins).toBeGreaterThan(50_000);
+
+    const richCoinsAfterTrade = richAdminSave.maps[0]!.coins;
+    expect(applyCommand(richAdminSave, { cmd: "exchange_cash", args: [] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.playerInfo.cash).toBe(100);
+    expect(richAdminSave.maps[0]!.coins).toBe(richCoinsAfterTrade + 2500);
+
+    expect(applyCommand(richAdminSave, { cmd: "speed_up_queue", args: [46, 46, 28, 4] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(richAdminSave, { cmd: "unlock_skin", args: [3] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(richAdminSave, { cmd: "buy_mana", args: [0] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(richAdminSave, { cmd: "buy_mana", args: [1] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.maps[0]!.coins).toBe(richCoinsAfterTrade + 2500);
+    expect(richAdminSave.playerInfo.cash).toBe(100);
+    expect(richAdminSave.privateState.mana).toBe(50);
+
+    expect(applyCommand(richAdminSave, { cmd: "buy_magic", args: [3, 10, "c"] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(richAdminSave, { cmd: "use_magic", args: [3, 20] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.playerInfo.cash).toBe(100);
+    expect(richAdminSave.privateState.mana).toBe(50);
+
+    expect(applyCommand(richAdminSave, { cmd: "resurrect_hero", args: [533, 50, 50, "0", 500] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(richAdminSave, { cmd: "resurrect_hero", args: [534, 51, 51, "1", 500] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.maps[0]!.coins).toBe(richCoinsAfterTrade + 2500);
+    expect(richAdminSave.privateState.potion).toBe(3);
+
+    expect(applyCommand(richAdminSave, { cmd: "buy_survival_map", args: ["arena_fire", 15, "c"] }, adminCtx).ok).toBe(true);
+    expect(richAdminSave.playerInfo.cash).toBe(100);
+
+    // User Mode still debits properly when rich
+    const richUserSave = makeSave({
+      coins: 50_000,
+      wood: 5_000,
+      items: [[28, 46, 46, 0, 0, 0, [], { queue: [508], queueStart: 900 }]]
+    });
+    richUserSave.playerInfo.cash = 100;
+    richUserSave.privateState = { mana: 40, potion: 2, deadHeroes: { "533": 1, "534": 1 } };
+
+    expect(applyCommand(richUserSave, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, userCtx).ok).toBe(true);
+    expect(richUserSave.maps[0]!.coins).toBeLessThan(50_000);
+    expect(richUserSave.maps[0]!.wood).toBe(5_100);
+    expect(applyCommand(richUserSave, { cmd: "exchange_cash", args: [] }, userCtx).ok).toBe(true);
+    expect(richUserSave.playerInfo.cash).toBe(95);
+    expect(applyCommand(richUserSave, { cmd: "speed_up_queue", args: [46, 46, 28, 4] }, userCtx).ok).toBe(true);
+    expect(richUserSave.playerInfo.cash).toBe(91);
+    expect(applyCommand(richUserSave, { cmd: "unlock_skin", args: [3] }, userCtx).ok).toBe(true);
+    expect(richUserSave.playerInfo.cash).toBe(71);
+    expect(applyCommand(richUserSave, { cmd: "buy_mana", args: [1] }, userCtx).ok).toBe(true);
+    expect(richUserSave.playerInfo.cash).toBe(70);
+    expect(richUserSave.privateState.mana).toBe(45);
+    expect(applyCommand(richUserSave, { cmd: "use_magic", args: [3, 20] }, userCtx).ok).toBe(true);
+    expect(richUserSave.privateState.mana).toBe(25);
+    expect(applyCommand(richUserSave, { cmd: "resurrect_hero", args: [534, 51, 51, "1", 500] }, userCtx).ok).toBe(true);
+    expect(richUserSave.privateState.potion).toBe(1);
+    expect(applyCommand(richUserSave, { cmd: "buy_survival_map", args: ["arena_fire", 15, "c"] }, userCtx).ok).toBe(true);
+    expect(richUserSave.playerInfo.cash).toBe(55);
+  });
+
+  it("ignores forged args admin flags in soul_mixer_* and bahamut_temple_* and honors ctx.adminMode exclusively", () => {
+    const userCtx = makeCtx([], { adminMode: false, nowSec: 1000 });
+    const adminCtx = makeCtx([], { adminMode: true, nowSec: 1000 });
+
+    // soul_mixer_mix: forged args[3] = 1 cannot bypass 120s timer in User Mode
+    const smUserSave = makeSave();
+    smUserSave.playerInfo.cash = 10;
+    expect(applyCommand(smUserSave, { cmd: "soul_mixer_mix", args: [508, 512, 649, 1] }, userCtx).ok).toBe(true);
+    expect((smUserSave.privateState.soulMixer as { readyAt: number }).readyAt).toBe(1120);
+
+    // soul_mixer_claim before readyAt: fails with 0 cash arg in User Mode; succeeds & debits 2 cash with speedUpCash=2
+    expect(applyCommand(smUserSave, { cmd: "soul_mixer_claim", args: [0, 50, 50] }, userCtx).ok).toBe(false);
+    expect(applyCommand(smUserSave, { cmd: "soul_mixer_claim", args: [2, 50, 50] }, userCtx).ok).toBe(true);
+    expect(smUserSave.playerInfo.cash).toBe(8);
+    expect(smUserSave.maps[0]!.items.some((it) => it[0] === 649)).toBe(true);
+
+    // soul_mixer_claim in Admin Mode works before readyAt with speedUpCash=0 or speedUpCash=5 without charging cash
+    const smAdminSave = makeSave();
+    smAdminSave.playerInfo.cash = 10;
+    expect(applyCommand(smAdminSave, { cmd: "soul_mixer_mix", args: [508, 512, 649] }, userCtx).ok).toBe(true);
+    expect(applyCommand(smAdminSave, { cmd: "soul_mixer_claim", args: [0, 50, 50] }, adminCtx).ok).toBe(true);
+    expect(smAdminSave.playerInfo.cash).toBe(10);
+
+    expect(applyCommand(smAdminSave, { cmd: "soul_mixer_mix", args: [508, 512, 650] }, userCtx).ok).toBe(true);
+    expect(applyCommand(smAdminSave, { cmd: "soul_mixer_claim", args: [5, 51, 51] }, adminCtx).ok).toBe(true);
+    expect(smAdminSave.playerInfo.cash).toBe(10);
+
+    // soul_mixer_mix in Admin Mode produces instant readyAt === nowSec
+    expect(applyCommand(smAdminSave, { cmd: "soul_mixer_mix", args: [508, 512, 651] }, adminCtx).ok).toBe(true);
+    expect((smAdminSave.privateState.soulMixer as { readyAt: number }).readyAt).toBe(1000);
+
+    // bahamut_temple_step: forged args[1] = 1 cannot bypass gold/mana costs in User Mode
+    const bahaSave = makeSave({ coins: 50_000 });
+    bahaSave.privateState.mana = 20;
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_step", args: [0, 1] }, userCtx).ok).toBe(false);
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_step", args: [4, 1] }, userCtx).ok).toBe(false);
+
+    bahaSave.maps[0]!.coins = 150_000;
+    bahaSave.privateState.mana = 80;
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_step", args: [0, 1] }, userCtx).ok).toBe(true);
+    expect(bahaSave.maps[0]!.coins).toBe(50_000);
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_step", args: [4, 1] }, userCtx).ok).toBe(true);
+    expect(bahaSave.privateState.mana).toBe(30);
+
+    // Admin Mode completes steps 0 and 4 at 0 cost
+    const bahaAdminSave = makeSave({ coins: 150_000 });
+    bahaAdminSave.privateState.mana = 80;
+    expect(applyCommand(bahaAdminSave, { cmd: "bahamut_temple_step", args: [0] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(bahaAdminSave, { cmd: "bahamut_temple_step", args: [4] }, adminCtx).ok).toBe(true);
+    expect(bahaAdminSave.maps[0]!.coins).toBe(150_000);
+    expect(bahaAdminSave.privateState.mana).toBe(80);
+
+    // bahamut_temple_claim: forged args[0] = 1 cannot bypass 7 steps in User Mode
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_claim", args: [1, 52, 52] }, userCtx).ok).toBe(false);
+
+    // Admin Mode claim with args: [54, 56] and args: []
+    expect(applyCommand(bahaAdminSave, { cmd: "bahamut_temple_claim", args: [54, 56] }, adminCtx).ok).toBe(true);
+    expect(bahaAdminSave.maps[0]!.items[0]![1]).toBe(54);
+    expect(bahaAdminSave.maps[0]!.items[0]![2]).toBe(56);
+
+    expect(applyCommand(bahaAdminSave, { cmd: "bahamut_temple_claim", args: [] }, adminCtx).ok).toBe(true);
+    expect(bahaAdminSave.maps[0]!.items[1]![1]).toBe(52);
+    expect(bahaAdminSave.maps[0]!.items[1]![2]).toBe(52);
+
+    // User Mode claim after completing all 7 steps spawns at [55, 57]
+    bahaSave.privateState.bahamutTempleSteps = [0, 1, 2, 3, 4, 5, 6];
+    expect(applyCommand(bahaSave, { cmd: "bahamut_temple_claim", args: [55, 57] }, userCtx).ok).toBe(true);
+    expect(bahaSave.maps[0]!.items[0]![1]).toBe(55);
+    expect(bahaSave.maps[0]!.items[0]![2]).toBe(57);
+  });
+
+  it("enforces User vs Admin rules in collection_unlock_unit and collection_claim_reward", () => {
+    const userCtx = makeCtx([], { adminMode: false });
+    const adminCtx = makeCtx([], { adminMode: true });
+    const save = makeSave();
+    save.playerInfo.cash = 20;
+
+    // User Mode cannot use alsoSpawn=1
+    const spawnBlocked = applyCommand(save, { cmd: "collection_unlock_unit", args: [508, 5, 1, 49, 51] }, userCtx);
+    expect(spawnBlocked.ok).toBe(false);
+    expect(save.playerInfo.cash).toBe(20);
+    expect(save.maps[0]!.items).toHaveLength(0);
+
+    // User Mode with alsoSpawn=0 debits cash and unlocks without spawning
+    const userUnlock = applyCommand(save, { cmd: "collection_unlock_unit", args: [508, 5, 0, 49, 51] }, userCtx);
+    expect(userUnlock.ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(15);
+    expect(save.privateState.collectedUnits).toEqual([508]);
+    expect(save.maps[0]!.items).toHaveLength(0);
+
+    // Admin Mode unlocks & spawns with 0 cash debit even if cashCost=5 is passed
+    const adminUnlock = applyCommand(save, { cmd: "collection_unlock_unit", args: [512, 5, 1, 49, 51] }, adminCtx);
+    expect(adminUnlock.ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(15);
+    expect(save.privateState.collectedUnits).toEqual([508, 512]);
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[0]!.items[0]![0]).toBe(512);
+    expect(save.maps[0]!.items[0]![1]).toBe(49);
+    expect(save.maps[0]!.items[0]![2]).toBe(51);
+
+    // collection_claim_reward: User Mode allows once, rejects duplicate; Admin Mode allows re-claim
+    expect(applyCommand(save, { cmd: "collection_claim_reward", args: [7, 649, 50, 50] }, userCtx).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "collection_claim_reward", args: [7, 649, 50, 50] }, userCtx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "collection_claim_reward", args: [7, 649, 52, 52] }, adminCtx).ok).toBe(true);
+    expect(save.maps[0]!.items.filter((it) => it[0] === 649)).toHaveLength(2);
+  });
+
+  it("isolates adminMode commands on activeMapIndex=1 without mutating maps[0]", () => {
+    const knight = makeItem({ id: 508, name: "Knight", type: "u", subcatFunctional: 78, cost: 200, costType: "g" });
+    const farm = makeItem({ id: 10, name: "Farm", type: "b", subcatFunctional: 122, collect: 60, collectType: "f" });
+    const adminCtx = makeCtx([knight, farm], {
+      adminMode: true,
+      expansionPrices: [{ coins: 4000, cash: 20 }]
+    });
+
+    const save = makeSave(
+      {
+        coins: 1234,
+        wood: 2345,
+        stone: 3456,
+        food: 4567,
+        expansions: [13],
+        items: [[10, 48, 48, 0, 0, 0, [500], {}]]
+      },
+      [
+        makeMap(1, {
+          coins: 500,
+          wood: 0,
+          stone: 500,
+          food: 100,
+          expansions: [13],
+          items: [[10, 49, 49, 0, 0, 0, [500], {}]]
+        })
+      ]
+    );
+
+    expect(applyCommand(save, { cmd: "buy", args: [508, 50, 50, 0] }, adminCtx, 1).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, adminCtx, 1).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "collect_new", args: [49, 49, 10] }, adminCtx, 1).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "expand", args: [7, 0] }, adminCtx, 1).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "bahamut_temple_claim", args: [53, 53] }, adminCtx, 1).ok).toBe(true);
+
+    // maps[0] remains untouched
+    expect(save.maps[0]!.coins).toBe(1234);
+    expect(save.maps[0]!.wood).toBe(2345);
+    expect(save.maps[0]!.stone).toBe(3456);
+    expect(save.maps[0]!.food).toBe(4567);
+    expect(save.maps[0]!.expansions).toEqual([13]);
+    expect(save.maps[0]!.resourcesTraded).toEqual({});
+    expect(save.maps[0]!.items).toHaveLength(1);
+
+    // maps[1] reflects all adminMode actions
+    expect(save.maps[1]!.coins).toBe(500);
+    expect(save.maps[1]!.wood).toBe(100);
+    expect(save.maps[1]!.food).toBe(160);
+    expect(save.maps[1]!.expansions).toEqual([13, 7]);
+    expect(save.maps[1]!.items).toHaveLength(3);
+  });
+});
+
