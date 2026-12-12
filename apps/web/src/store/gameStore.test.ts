@@ -315,3 +315,78 @@ describe("@sef/web gameStore — multimap selector & activeMapIndex", () => {
     }
   });
 });
+
+describe("@sef/web gameStore — B2-06 dead input/store code removal", () => {
+  beforeEach(() => {
+    useGameStore.setState({
+      cursorTool: "normal",
+      activeModal: null,
+      placingItemId: null,
+      movingEntityUid: null,
+      castingMagicId: null
+    });
+  });
+
+  it("removes boxSelectInVillage and setBoxSelectInVillage from store state", () => {
+    const state = useGameStore.getState() as unknown as Record<string, unknown>;
+    expect("boxSelectInVillage" in state).toBe(false);
+    expect("setBoxSelectInVillage" in state).toBe(false);
+  });
+
+  it("setCursorTool updates cursorTool and clears active placement, move, and magic tools", () => {
+    useGameStore.setState({
+      placingItemId: 101,
+      movingEntityUid: 7,
+      castingMagicId: 3
+    });
+
+    useGameStore.getState().setCursorTool("box_select");
+    expect(useGameStore.getState().cursorTool).toBe("box_select");
+    expect(useGameStore.getState().placingItemId).toBeNull();
+    expect(useGameStore.getState().movingEntityUid).toBeNull();
+    expect(useGameStore.getState().castingMagicId).toBeNull();
+
+    useGameStore.setState({
+      placingItemId: 102,
+      movingEntityUid: 8,
+      castingMagicId: 4
+    });
+
+    useGameStore.getState().setCursorTool("bulldoze");
+    expect(useGameStore.getState().cursorTool).toBe("bulldoze");
+    expect(useGameStore.getState().placingItemId).toBeNull();
+    expect(useGameStore.getState().movingEntityUid).toBeNull();
+    expect(useGameStore.getState().castingMagicId).toBeNull();
+
+    useGameStore.getState().setCursorTool("normal");
+    expect(useGameStore.getState().cursorTool).toBe("normal");
+  });
+
+  it("setActiveModal supports all active modal variants and null", () => {
+    const modals = ["shop", "worldMap", "systems", "collections", null] as const;
+    for (const modal of modals) {
+      useGameStore.getState().setActiveModal(modal);
+      expect(useGameStore.getState().activeModal).toBe(modal);
+    }
+  });
+
+  it("removes dead symbols from source files while preserving handleEntitySelect", () => {
+    const gameStoreSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "store/gameStore.ts"), "utf-8");
+    const controllerSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "engine/GameController.ts"), "utf-8");
+    const isoRendererSrc = fs.readFileSync(
+      path.resolve(WEB_SRC_DIR, "../../../packages/engine-render/src/IsoRenderer.ts"),
+      "utf-8"
+    );
+
+    const deadPattern = /\b(onEntitySelect|boxSelectInVillage|setBoxSelectInVillage)\b/;
+    expect(gameStoreSrc).not.toMatch(deadPattern);
+    expect(controllerSrc).not.toMatch(deadPattern);
+    expect(isoRendererSrc).not.toMatch(deadPattern);
+
+    const activeModalMatch = gameStoreSrc.match(/export type ActiveModal = ([^;]+);/);
+    expect(activeModalMatch).not.toBeNull();
+    expect(activeModalMatch![1]).not.toContain('"empires"');
+
+    expect(controllerSrc).toMatch(/\bhandleEntitySelect\b/);
+  });
+});

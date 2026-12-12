@@ -174,7 +174,7 @@ Hoy existen **9 archivos de producción (23 puntos exactos)** donde el motor lee
 - [x] **B2-03 (`feat/multimap-active-index-web`):** Añadir `activeMapIndex` (default `0`) y selector `getActiveMap(save, activeMapIndex)` en `apps/web/src/store/gameStore.ts`, y reemplazar los 15 accesos a `maps[0]` en `GameController.ts`, `ShopModal.tsx`, `LevelUpModal.tsx`, `SystemsModal.tsx` y `CollectionsModal.tsx`.
 - [x] **B2-04 (`fix/expand-and-move-validation`):** Validar `isPurchasableExpansion()` y soporte de `adminMode` en `expand` (`applyCommand.ts:508-531`), validar territorio propio en `move` (`:296-311`), corregir `ownedPlayableCount` en `PopupExpandModal.tsx:22` y `/9` en `WorldMapModal.tsx:79`, con tests en `expansions.test.ts`.
 - [x] **B2-05 (`fix/picking-flipped-and-i18n-signs`):** Corregir `effAnchorX` cuando `sp.scale.x < 0` en `IsoRenderer.pickEntityAtWorld()` (`:1703-1704`), localizar textos de carteles `"EN VENTA"` según `locale` y reemplazar literales `100/200/99` por `MAP_SIZE_TILES`/`EXPANSION_SIZE_TILES` en `IsoRenderer.ts` y `Minimap.tsx`.
-- [ ] **B2-06 (`fix/remove-dead-input-store-code`):** Limpiar código muerto confirmado (`IsoRendererCallbacks.onEntitySelect`, `ActiveModal` `"empires"`, `boxSelectInVillage` / `setBoxSelectInVillage`) en `IsoRenderer.ts`, `GameController.ts` y `gameStore.ts`.
+- [x] **B2-06 (`fix/remove-dead-input-store-code`):** Limpiar código muerto confirmado (`IsoRendererCallbacks.onEntitySelect`, `ActiveModal` `"empires"`, `boxSelectInVillage` / `setBoxSelectInVillage`) en `IsoRenderer.ts`, `GameController.ts` y `gameStore.ts`.
 
 ---
 

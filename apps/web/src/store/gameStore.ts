@@ -14,7 +14,7 @@ export type PlayMode = "village" | "quest" | "survival" | "pvp" | "visit";
 
 export type CursorTool = "normal" | "bulldoze" | "box_select";
 
-export type ActiveModal = null | "shop" | "worldMap" | "systems" | "empires" | "collections";
+export type ActiveModal = null | "shop" | "worldMap" | "systems" | "collections";
 
 export interface SpecialInteriorTarget {
   itemId: number;
@@ -178,7 +178,6 @@ interface GameStoreState {
   musicEnabled: boolean;
   sfxEnabled: boolean;
   showGrid: boolean;
-  boxSelectInVillage: boolean;
   activeModal: ActiveModal;
   systemsTab: "goals" | "market" | "storage" | "graveyard" | "specials";
   levelUpQueue: LevelUpNotice[];
@@ -224,7 +223,6 @@ interface GameStoreState {
   setMusicEnabled: (enabled: boolean) => void;
   setSfxEnabled: (enabled: boolean) => void;
   setShowGrid: (show: boolean) => void;
-  setBoxSelectInVillage: (enabled: boolean) => void;
   setControlGroups: (groups: Record<number, number[]>) => void;
   setHoveredTile: (tile: { tx: number; ty: number } | null) => void;
   setMetrics: (metrics: RendererMetrics) => void;
@@ -325,7 +323,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   musicEnabled: initialAudioPrefs.musicEnabled,
   sfxEnabled: initialAudioPrefs.sfxEnabled,
   showGrid: false,
-  boxSelectInVillage: false,
   activeModal: null,
   systemsTab: "goals",
   levelUpQueue: [],
@@ -372,7 +369,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setCursorTool: (cursorTool) =>
     set({
       cursorTool,
-      boxSelectInVillage: cursorTool === "box_select",
       placingItemId: null,
       movingEntityUid: null,
       castingMagicId: null
@@ -416,11 +412,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setMusicEnabled: (musicEnabled) => set({ musicEnabled }),
   setSfxEnabled: (sfxEnabled) => set({ sfxEnabled }),
   setShowGrid: (showGrid) => set({ showGrid }),
-  setBoxSelectInVillage: (boxSelectInVillage) =>
-    set({
-      boxSelectInVillage,
-      cursorTool: boxSelectInVillage ? "box_select" : "normal"
-    }),
   setControlGroups: (controlGroups) => set({ controlGroups }),
   setHoveredTile: (hoveredTile) => set({ hoveredTile }),
   setMetrics: (metrics) => set({ metrics }),

@@ -231,7 +231,6 @@ export const NUMBER_PARTICLE_COLORS: Readonly<Record<NumberParticleKind, number>
 };
 
 export interface IsoRendererCallbacks {
-  onEntitySelect?: (entity: RenderEntityData | null, additive: boolean) => void;
   onBoxSelect?: (uids: number[]) => void;
   onTileHover?: (tx: number, ty: number, hoveredEntity: RenderEntityData | null) => void;
   onTileClick?: (
