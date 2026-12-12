@@ -546,7 +546,7 @@ describe("@sef/web gameApi — static IndexedDB queue, validation, and backup pa
     expect(validRes?.save?.playerInfo.default_map).toBe(1);
     expect(validRes?.save?.maps[0]?.items).toHaveLength(1);
     expect(validRes?.save?.maps[1]?.items).toHaveLength(1);
-    expect(validRes?.save?.maps[1]?.wood).toBe(770);
+    expect(validRes?.save?.maps[1]?.wood).toBe(800); // B3-04: adminMode charges 0 resources
   });
 
   it("upgrades IndexedDB v1 -> v2 preserving existing data and recovers/self-heals corrupted primary records from empires_backup", async () => {

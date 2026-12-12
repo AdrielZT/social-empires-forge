@@ -1147,7 +1147,7 @@ export class GameController {
   async soulMixerMix(unitId1: number, unitId2: number, resultUnitId: number): Promise<void> {
     const store = useGameStore.getState();
     const ok = await this.sendCommands([
-      { cmd: "soul_mixer_mix", args: [unitId1, unitId2, resultUnitId, store.adminMode ? 1 : 0] }
+      { cmd: "soul_mixer_mix", args: [unitId1, unitId2, resultUnitId] }
     ]);
     if (ok) {
       this.audio.playSfx(SFX_NAMES.collect, 0.7);
@@ -1177,7 +1177,7 @@ export class GameController {
   async bahamutTempleStep(stepIdx: number): Promise<void> {
     const store = useGameStore.getState();
     const ok = await this.sendCommands([
-      { cmd: "bahamut_temple_step", args: [stepIdx, store.adminMode ? 1 : 0] }
+      { cmd: "bahamut_temple_step", args: [stepIdx] }
     ]);
     if (ok) {
       this.audio.playSfx(SFX_NAMES.collect, 0.7);
@@ -1192,7 +1192,7 @@ export class GameController {
   async bahamutTempleClaim(): Promise<void> {
     const store = useGameStore.getState();
     const ok = await this.sendCommands([
-      { cmd: "bahamut_temple_claim", args: [store.adminMode ? 1 : 0, 52, 52] }
+      { cmd: "bahamut_temple_claim", args: [52, 52] }
     ]);
     if (ok) {
       this.audio.playSfx(SFX_NAMES.levelUp, 0.85);

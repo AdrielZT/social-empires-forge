@@ -115,6 +115,16 @@ function commitBag(save: SaveFile, map: MapState, bag: ResourceBag): void {
   save.privateState.mana = bag.mana;
 }
 
+function chargeResource(
+  bag: ResourceBag,
+  costType: CostType,
+  amount: number,
+  adminMode?: boolean
+): boolean {
+  if (adminMode || amount <= 0) return true;
+  return debitResource(bag, costType, amount);
+}
+
 function parseCostType(raw: unknown): CostType {
   if (raw === "g" || raw === "w" || raw === "s" || raw === "f" || raw === "c") return raw;
   return "c";
@@ -407,10 +417,6 @@ export function applyCommand(
         }
         debitResource(bag, def.costType, cost);
         bag.food -= foodCost;
-      } else {
-        // Admin mode: allow placing freely even if current balance is below item cost
-        if (canAfford(bag, def.costType, cost)) debitResource(bag, def.costType, cost);
-        if (bag.food >= foodCost) bag.food -= foodCost;
       }
 
       const tuple: RawMapItemTuple = [itemId, tx, ty, orientation, ctx.nowSec, 0, [], {}];
@@ -438,11 +444,8 @@ export function applyCommand(
       }
       const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: true });
       if (limitErr) return { ok: false, error: limitErr, events };
-      if (!ctx.adminMode && !debitResource(bag, "c", def.costUnitCash)) {
+      if (!chargeResource(bag, "c", def.costUnitCash, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
-      }
-      if (ctx.adminMode && canAfford(bag, "c", def.costUnitCash)) {
-        debitResource(bag, "c", def.costUnitCash);
       }
       map.items.push([itemId, tx, ty, orientation, ctx.nowSec, 0, [], {}]);
       commitBag(save, map, bag);
@@ -547,11 +550,8 @@ export function applyCommand(
       }
       const nextDef = ctx.itemsById.get(curDef.upgradesTo);
       if (!nextDef) return { ok: false, error: `Upgrade target ${curDef.upgradesTo} missing`, events };
-      if (!ctx.adminMode && !debitResource(bag, nextDef.costType, nextDef.cost)) {
+      if (!chargeResource(bag, nextDef.costType, nextDef.cost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient resources for upgrade", events };
-      }
-      if (ctx.adminMode && canAfford(bag, nextDef.costType, nextDef.cost)) {
-        debitResource(bag, nextDef.costType, nextDef.cost);
       }
       map.items[idx]![0] = nextDef.id;
       map.items[idx]![4] = ctx.nowSec;
@@ -599,7 +599,7 @@ export function applyCommand(
       } else if (isFarm) {
         amount = Math.round(def.collect);
         const replantWood = computeFarmReplantWoodCost(def.collect);
-        if (garrison.length > 0) {
+        if (garrison.length > 0 && !ctx.adminMode) {
           if (bag.wood >= replantWood) {
             bag.wood -= replantWood;
           } else {
@@ -740,12 +740,16 @@ export function applyCommand(
       const totalGold = Math.round((unitPrice * amount) / 100);
 
       if (action === "buy") {
-        if (!debitResource(bag, "g", totalGold)) return { ok: false, error: "Insufficient gold", events };
+        if (!chargeResource(bag, "g", totalGold, ctx.adminMode)) {
+          return { ok: false, error: "Insufficient gold", events };
+        }
         creditResource(bag, res, amount);
         map.resourcesTraded[res] = steps + Math.round(amount / 100);
       } else {
         // PR #48 fix: remove `amount` of resource (not `sell_cost`) and credit gold
-        if (!debitResource(bag, res, amount)) return { ok: false, error: "Insufficient resource", events };
+        if (!chargeResource(bag, res, amount, ctx.adminMode)) {
+          return { ok: false, error: "Insufficient resource", events };
+        }
         creditResource(bag, "g", totalGold);
         map.resourcesTraded[res] = steps - Math.round(amount / 100);
       }
@@ -757,7 +761,9 @@ export function applyCommand(
     case "exchange_cash": {
       const cashCost = Number(ctx.globals.EXCHANGE_CASH ?? 5);
       const goldGain = Number(ctx.globals.EXCHANGE_GOLD ?? 2500);
-      if (!debitResource(bag, "c", cashCost)) return { ok: false, error: "Insufficient cash", events };
+      if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
+        return { ok: false, error: "Insufficient cash", events };
+      }
       creditResource(bag, "g", goldGain);
       commitBag(save, map, bag);
       events.push({ type: "sfx", name: "Collection2Sound" });
@@ -793,9 +799,6 @@ export function applyCommand(
         }
         debitResource(bag, unitDef.costType, cost);
         bag.food -= foodCost;
-      } else {
-        if (canAfford(bag, unitDef.costType, cost)) debitResource(bag, unitDef.costType, cost);
-        if (bag.food >= foodCost) bag.food -= foodCost;
       }
       commitBag(save, map, bag);
 
@@ -869,7 +872,9 @@ export function applyCommand(
       const cashCost = Math.max(1, toInt(args[3], 1));
       const idx = findItemIndex(map, tx, ty, bId);
       if (idx < 0) return { ok: false, error: "Training building not found", events };
-      if (!debitResource(bag, "c", cashCost)) return { ok: false, error: "Insufficient cash", events };
+      if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
+        return { ok: false, error: "Insufficient cash", events };
+      }
       commitBag(save, map, bag);
       map.items[idx]![7].queueStart = 0;
       return { ok: true, events };
@@ -1037,7 +1042,9 @@ export function applyCommand(
       const cost = Number(ctx.globals.COST_UNLOCK_SKIN ?? 20);
       const unlocked = getStringNumMap(save.privateState, "unlockedSkins");
       if (!unlocked[String(skinId)]) {
-        if (!debitResource(bag, "c", cost)) return { ok: false, error: "Insufficient cash", events };
+        if (!chargeResource(bag, "c", cost, ctx.adminMode)) {
+          return { ok: false, error: "Insufficient cash", events };
+        }
         unlocked[String(skinId)] = 1;
         commitBag(save, map, bag);
       }
@@ -1052,13 +1059,15 @@ export function applyCommand(
     case "buy_mana": {
       const withCash = Boolean(Number(args[0] ?? 0));
       const gain = Number(ctx.globals.MANA_PER_PURCHASE ?? 5);
-      if (withCash) {
-        if (!debitResource(bag, "c", Number(ctx.globals.COST_MANA_CASH ?? 1))) {
-          return { ok: false, error: "Insufficient cash", events };
-        }
-      } else {
-        if (!debitResource(bag, "g", Number(ctx.globals.COST_MANA_GOLD ?? 20000))) {
-          return { ok: false, error: "Insufficient gold", events };
+      if (!ctx.adminMode) {
+        if (withCash) {
+          if (!debitResource(bag, "c", Number(ctx.globals.COST_MANA_CASH ?? 1))) {
+            return { ok: false, error: "Insufficient cash", events };
+          }
+        } else {
+          if (!debitResource(bag, "g", Number(ctx.globals.COST_MANA_GOLD ?? 20000))) {
+            return { ok: false, error: "Insufficient gold", events };
+          }
         }
       }
       bag.mana += gain;
@@ -1071,7 +1080,7 @@ export function applyCommand(
       const magicId = toInt(args[0]);
       const cost = toInt(args[1], 0);
       const costType = (String(args[2] ?? "g") as "g" | "c") || "g";
-      if (cost > 0 && !debitResource(bag, costType, cost)) {
+      if (!chargeResource(bag, costType, cost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient resources for magic", events };
       }
       const magics = getStringNumMap(save.privateState, "magics");
@@ -1083,8 +1092,10 @@ export function applyCommand(
     case "use_magic": {
       const magicId = toInt(args[0]);
       const manaCost = Math.max(0, toInt(args[1], 0));
-      if (bag.mana < manaCost) return { ok: false, error: "Insufficient mana", events };
-      bag.mana -= manaCost;
+      if (!ctx.adminMode) {
+        if (bag.mana < manaCost) return { ok: false, error: "Insufficient mana", events };
+        bag.mana -= manaCost;
+      }
       const magics = getStringNumMap(save.privateState, "magics");
       magics[String(magicId)] = (magics[String(magicId)] ?? 0) + 1;
       commitBag(save, map, bag);
@@ -1100,12 +1111,14 @@ export function applyCommand(
       const usePotion = String(args[3] ?? "0") === "1";
       const goldCost = Math.max(0, toInt(args[4], Number(ctx.globals.RESURRECT_COST_MULT ?? 500)));
 
-      if (usePotion) {
-        const potions = Number(save.privateState.potion ?? 0);
-        if (potions <= 0) return { ok: false, error: "No resurrection potions", events };
-        save.privateState.potion = potions - 1;
-      } else if (!debitResource(bag, "g", goldCost)) {
-        return { ok: false, error: "Insufficient gold", events };
+      if (!ctx.adminMode) {
+        if (usePotion) {
+          const potions = Number(save.privateState.potion ?? 0);
+          if (potions <= 0) return { ok: false, error: "No resurrection potions", events };
+          save.privateState.potion = potions - 1;
+        } else if (!debitResource(bag, "g", goldCost)) {
+          return { ok: false, error: "Insufficient gold", events };
+        }
       }
 
       const deadHeroes = getStringNumMap(save.privateState, "deadHeroes");
@@ -1189,11 +1202,8 @@ export function applyCommand(
       const def = ctx.itemsById.get(buildingId);
       const canonicalCost = def ? computeEarlyUnlockCashCost(def.minLevel) : 1;
       const cashCost = args[1] !== undefined ? Math.max(0, toInt(args[1], canonicalCost)) : canonicalCost;
-      if (!ctx.adminMode && cashCost > 0 && !debitResource(bag, "c", cashCost)) {
+      if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
-      }
-      if (ctx.adminMode && cashCost > 0 && canAfford(bag, "c", cashCost)) {
-        debitResource(bag, "c", cashCost);
       }
       const list = Array.isArray(save.privateState.unlockedEarlyBuildings)
         ? (save.privateState.unlockedEarlyBuildings as number[])
@@ -1247,9 +1257,6 @@ export function applyCommand(
         } else {
           if (!debitResource(bag, "g", ACTIVATE_NEST_GOLD)) return { ok: false, error: "Insufficient gold", events };
         }
-      } else {
-        if (withCash && canAfford(bag, "c", ACTIVATE_NEST_CASH)) debitResource(bag, "c", ACTIVATE_NEST_CASH);
-        if (!withCash && canAfford(bag, "g", ACTIVATE_NEST_GOLD)) debitResource(bag, "g", ACTIVATE_NEST_GOLD);
       }
       save.privateState.dragonNestActive = 1;
       save.privateState.dragonNumber = 0;
@@ -1290,11 +1297,8 @@ export function applyCommand(
       }
       const hasEgg = DRAGON_NEST_HAS_EGG[dragonIdx] ?? true;
       const cashCost = hasEgg ? DRAGON_STEP_CASH_SMALL : DRAGON_STEP_CASH_BIG;
-      if (!ctx.adminMode && !debitResource(bag, "c", cashCost)) {
+      if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
-      }
-      if (ctx.adminMode && canAfford(bag, "c", cashCost)) {
-        debitResource(bag, "c", cashCost);
       }
       save.privateState.stepNumber = step + 1;
       save.privateState.timeStampTakeCare = 0;
@@ -1355,9 +1359,6 @@ export function applyCommand(
         } else {
           if (!debitResource(bag, "g", ACTIVATE_NEST_GOLD)) return { ok: false, error: "Insufficient gold", events };
         }
-      } else {
-        if (withCash && canAfford(bag, "c", ACTIVATE_NEST_CASH)) debitResource(bag, "c", ACTIVATE_NEST_CASH);
-        if (!withCash && canAfford(bag, "g", ACTIVATE_NEST_GOLD)) debitResource(bag, "g", ACTIVATE_NEST_GOLD);
       }
       save.privateState.monsterNestActive = 1;
       save.privateState.monsterNumber = 0;
@@ -1395,11 +1396,8 @@ export function applyCommand(
       if (step >= NEST_TOTAL_STEPS) {
         return { ok: false, error: "Monster is already ready to collect", events };
       }
-      if (!ctx.adminMode && !debitResource(bag, "c", MONSTER_STEP_CASH)) {
+      if (!chargeResource(bag, "c", MONSTER_STEP_CASH, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
-      }
-      if (ctx.adminMode && canAfford(bag, "c", MONSTER_STEP_CASH)) {
-        debitResource(bag, "c", MONSTER_STEP_CASH);
       }
       save.privateState.stepMonsterNumber = step + 1;
       save.privateState.timeStampTakeCareMonster = 0;
@@ -1469,7 +1467,7 @@ export function applyCommand(
       const mapId = String(args[0] ?? "");
       const cost = toInt(args[1], 0);
       const costType = (String(args[2] ?? "g") as "g" | "c") || "g";
-      if (cost > 0 && !debitResource(bag, costType, cost)) {
+      if (!chargeResource(bag, costType, cost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient resources", events };
       }
       const survivalMaps = getStringNumMap(save.privateState, "survivalMaps");
@@ -1523,11 +1521,10 @@ export function applyCommand(
       const unitId1 = toInt(args[0], 0);
       const unitId2 = toInt(args[1], 0);
       const resultUnitId = toInt(args[2], 0);
-      const isInstantAdmin = toInt(args[3], 0) === 1;
       if (unitId1 <= 0 || unitId2 <= 0 || resultUnitId <= 0) {
         return { ok: false, error: "Invalid soul mixer units", events };
       }
-      const mixDurationSec = isInstantAdmin ? 0 : 120;
+      const mixDurationSec = ctx.adminMode ? 0 : 120;
       const ps = save.privateState as unknown as Record<string, unknown>;
       ps.soulMixer = {
         unit1: unitId1,
@@ -1549,7 +1546,7 @@ export function applyCommand(
       if (!sm || !sm.resultUnitId) {
         return { ok: false, error: "No active Soul Mixer fusion", events };
       }
-      if (ctx.nowSec < sm.readyAt) {
+      if (!ctx.adminMode && ctx.nowSec < sm.readyAt) {
         if (speedUpCash > 0) {
           if (!debitResource(bag, "c", speedUpCash)) {
             return { ok: false, error: "Insufficient cash to speed up Soul Mixer", events };
@@ -1572,19 +1569,18 @@ export function applyCommand(
     case "bahamut_temple_step": {
       // Canonical `PopupBahamutSupremeInvocationTemple.as:137-205`
       const stepIdx = toInt(args[0], 0);
-      const freeAdmin = toInt(args[1], 0) === 1;
       const ps = save.privateState as unknown as Record<string, unknown>;
       const completed = Array.isArray(ps.bahamutTempleSteps)
         ? (ps.bahamutTempleSteps as number[])
         : [];
       if (!completed.includes(stepIdx)) {
-        if (!freeAdmin) {
+        if (!ctx.adminMode) {
           if (stepIdx === 4) {
-            const curMana = Number(save.privateState.mana ?? 0);
-            if (curMana < 50) {
+            if (bag.mana < 50) {
               return { ok: false, error: "Insufficient mana for Bahamut Temple step 4", events };
             }
-            save.privateState.mana = curMana - 50;
+            bag.mana -= 50;
+            commitBag(save, map, bag);
           } else {
             const stepCosts: Record<number, { type: "g" | "s" | "w" | "f" | "c"; amount: number }> = {
               0: { type: "g", amount: 100000 },
@@ -1608,14 +1604,14 @@ export function applyCommand(
     }
 
     case "bahamut_temple_claim": {
-      const freeAdmin = toInt(args[0], 0) === 1;
-      const spawnTx = toInt(args[1], 52);
-      const spawnTy = toInt(args[2], 52);
+      // args: [spawnTx?, spawnTy?]
+      const spawnTx = toInt(args[0], 52);
+      const spawnTy = toInt(args[1], 52);
       const ps = save.privateState as unknown as Record<string, unknown>;
       const completed = Array.isArray(ps.bahamutTempleSteps)
         ? (ps.bahamutTempleSteps as number[])
         : [];
-      if (!freeAdmin && completed.length < 7) {
+      if (!ctx.adminMode && completed.length < 7) {
         return { ok: false, error: "Complete all Bahamut Temple steps first", events };
       }
       // Canonical `Constants.ID_UNIT_BAHAMUT_SUPREME` (749 or fallback 739/649)
@@ -1636,10 +1632,13 @@ export function applyCommand(
       const spawnTx = toInt(args[3], 50);
       const spawnTy = toInt(args[4], 50);
       if (unitId <= 0) return { ok: false, error: "Invalid unitId", events };
-      if (cashCost > 0) {
-        if (!debitResource(bag, "c", cashCost)) {
-          return { ok: false, error: "Insufficient cash to unlock collection unit", events };
-        }
+      if (alsoSpawn && !ctx.adminMode) {
+        return { ok: false, error: "Admin mode required to spawn collection unit", events };
+      }
+      if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
+        return { ok: false, error: "Insufficient cash to unlock collection unit", events };
+      }
+      if (!ctx.adminMode && cashCost > 0) {
         commitBag(save, map, bag);
       }
       const ps = save.privateState as unknown as Record<string, unknown>;
@@ -1667,6 +1666,9 @@ export function applyCommand(
       const claimed = new Set<number>(
         Array.isArray(ps.claimedCollections) ? (ps.claimedCollections as number[]).map(Number) : []
       );
+      if (!ctx.adminMode && claimed.has(colId)) {
+        return { ok: false, error: `Collection ${colId} reward already claimed`, events };
+      }
       claimed.add(colId);
       ps.claimedCollections = Array.from(claimed);
       const unlocked = new Set<number>(
