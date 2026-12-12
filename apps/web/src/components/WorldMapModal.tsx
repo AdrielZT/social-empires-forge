@@ -16,6 +16,7 @@ export function WorldMapModal(props: { controller: GameController | null }) {
   const setActiveModal = useGameStore((s) => s.setActiveModal);
   const setExpandModalExpId = useGameStore((s) => s.setExpandModalExpId);
   const refreshSavedEmpires = useGameStore((s) => s.refreshSavedEmpires);
+  const setToast = useGameStore((s) => s.setToast);
 
   const [tab, setTab] = useState<"quests" | "survival" | "pvp" | "expansions" | "empires">("quests");
   const [newName, setNewName] = useState("");
@@ -29,6 +30,15 @@ export function WorldMapModal(props: { controller: GameController | null }) {
       void gameApi.fetchPvpRanking().then((rows) => setRanking(rows));
     }
   }, [tab]);
+
+  const showImportError = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      if (useGameStore.getState().toast === msg) {
+        useGameStore.getState().setToast(null);
+      }
+    }, 4000);
+  };
 
   const handleCreateEmpire = async () => {
     const created = await gameApi.createSave(newName.trim() || "Nuevo Imperio");
@@ -49,7 +59,8 @@ export function WorldMapModal(props: { controller: GameController | null }) {
   };
 
   const handleImportSave = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
@@ -58,9 +69,26 @@ export function WorldMapModal(props: { controller: GameController | null }) {
         await refreshSavedEmpires();
         props.controller?.loadPersistentVillage(imported);
         setActiveModal(null);
+      } else {
+        showImportError(
+          locale === "es"
+            ? "No se pudo importar: archivo .save.json inválido."
+            : "Import failed: invalid .save.json file."
+        );
       }
-    } catch {
-      // Invalid save file
+    } catch (err) {
+      const isSyntaxError = err instanceof SyntaxError;
+      showImportError(
+        isSyntaxError
+          ? locale === "es"
+            ? "Error al importar: el archivo no es un JSON válido."
+            : "Import failed: file is not valid JSON."
+          : locale === "es"
+            ? "No se pudo importar: formato de archivo .save.json inválido."
+            : "Import failed: invalid .save.json format."
+      );
+    } finally {
+      input.value = "";
     }
   };
 
