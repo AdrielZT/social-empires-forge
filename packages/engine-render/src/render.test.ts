@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { ImageSource, Rectangle, Texture } from "pixi.js";
+import { ImageSource, Rectangle, Text, Texture } from "pixi.js";
 import {
   EXPANSION_SIZE_TILES,
   ISO_TILE_HEIGHT,
   ISO_TILE_WIDTH,
+  MAP_SIZE_TILES,
   isPlayableExpansion,
   tileToScreen
 } from "@sef/shared-types";
@@ -16,6 +17,7 @@ import {
   directionFrame,
   directionScaleX,
   getExpansionDiamond,
+  getExpansionSignLabels,
   resolveBuildingAnimMode,
   resolveSpellAtlasFrames,
   type BuildingAnimMode,
@@ -1681,6 +1683,172 @@ describe("@sef/engine-render — Animation Timing, 8D Mirrors, and Smooth Camera
     expect(Number.isFinite(finiteUnitVis.container.x)).toBe(true);
     expect(Number.isFinite(finiteUnitVis.container.y)).toBe(true);
     expect(Number.isFinite(finiteUnitVis.container.zIndex)).toBe(true);
+
+    renderer.destroy();
+  });
+
+  it("accounts for horizontal mirroring (scale.x < 0) when picking asymmetric buildings in pickEntityAtWorld", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      visuals: Map<
+        number,
+        {
+          data: RenderEntityData;
+          atlas: LoadedSpriteAtlas | null;
+          animElapsed: number;
+          container: { x: number; y: number; visible: boolean };
+          sprite: { anchor: { x: number; y: number }; scale: { x: number; y: number }; width: number; height: number };
+        }
+      >;
+      updateSpriteAnimation: (vis: unknown, dtSec: number) => void;
+      pickEntityAtWorld: (wx: number, wy: number) => RenderEntityData | null;
+    };
+
+    const source = new ImageSource({ width: 100, height: 150 });
+    const tex = new Texture({ source, frame: new Rectangle(0, 0, 100, 150) });
+    const rect0 = { x: 0, y: 0, w: 100, h: 150, anchorX: 0, anchorY: 0 };
+    const rect1 = { x: 0, y: 0, w: 100, h: 150, anchorX: 25, anchorY: 0 };
+    const asymmetricAtlas: LoadedSpriteAtlas = {
+      id: "asymmetric_tower",
+      meta: {
+        id: "asymmetric_tower",
+        fps: 10,
+        atlasImage: "sprites/asymmetric_tower.webp",
+        atlasWidth: 256,
+        atlasHeight: 256,
+        rootFrames: 1,
+        packScale: 0.5,
+        animMode: "loop",
+        frames: { k0: rect0, k1: rect1 },
+        animations: { f1: { frames: ["k0", "k1"], loop: true } }
+      },
+      source,
+      textures: new Map([
+        ["k0", { texture: tex, rect: rect0 }],
+        ["k1", { texture: tex, rect: rect1 }]
+      ]),
+      lastUsedAt: 0
+    };
+
+    const baseBuilding: RenderEntityData = {
+      uid: 951,
+      itemId: 30,
+      imgName: "asymmetric_tower",
+      name: "Asymmetric Tower",
+      type: "b",
+      tx: 50,
+      ty: 50,
+      width: 1,
+      height: 1,
+      orientation: 1,
+      animState: 0,
+      animMode: "loop",
+      hp: 300,
+      maxHp: 300,
+      flying: false
+    };
+
+    // 1. Mirrored building (orientation=1 without f2 -> scale.x = -2, anchor.x = 0.75)
+    renderer.setEntities([baseBuilding]);
+    const visMirrored = internal.visuals.get(951)!;
+    visMirrored.atlas = asymmetricAtlas;
+    visMirrored.animElapsed = 0;
+    internal.updateSpriteAnimation(visMirrored, 0.12);
+
+    expect(visMirrored.sprite.scale.x).toBeCloseTo(-2, 5);
+    expect(visMirrored.sprite.anchor.x).toBeCloseTo(0.75, 5);
+    expect(Math.abs(visMirrored.sprite.width)).toBeCloseTo(200, 5);
+
+    const cx = visMirrored.container.x;
+    const cy = visMirrored.container.y;
+    // Visual overhang is mirrored to the right ([cx + 10, cx + 90]) above the footprint diamond
+    expect(internal.pickEntityAtWorld(cx + 50, cy - 150)?.uid).toBe(951);
+    expect(internal.pickEntityAtWorld(cx - 50, cy - 150)).toBeNull();
+
+    // 2. Unflipped building (orientation=0 -> scale.x = +2, anchor.x = 0.75) shifts bounds to the left ([cx - 90, cx - 10])
+    renderer.setEntities([{ ...baseBuilding, orientation: 0 }]);
+    const visUnflipped = internal.visuals.get(951)!;
+    visUnflipped.animElapsed = 0;
+    internal.updateSpriteAnimation(visUnflipped, 0.12);
+
+    expect(visUnflipped.sprite.scale.x).toBeCloseTo(2, 5);
+    expect(visUnflipped.sprite.anchor.x).toBeCloseTo(0.75, 5);
+    expect(internal.pickEntityAtWorld(cx - 50, cy - 150)?.uid).toBe(951);
+    expect(internal.pickEntityAtWorld(cx + 50, cy - 150)).toBeNull();
+
+    renderer.destroy();
+  });
+
+  it("localizes expansion signposts via setLocale() without duplicating markers", () => {
+    expect(getExpansionSignLabels("es")).toEqual({ title: "EN VENTA", subtitle: "Clic para comprar" });
+    expect(getExpansionSignLabels("en")).toEqual({ title: "FOR SALE", subtitle: "Click to Buy" });
+
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      buildTerrainSlots: () => void;
+      expansionMarkersLayer: { children: unknown[] };
+      expansionSignTargets: { expId: number; sign: { children: unknown[] } }[];
+    };
+
+    const readSignTexts = () =>
+      internal.expansionSignTargets.map((target) =>
+        target.sign.children.filter((c): c is Text => c instanceof Text).map((c) => c.text)
+      );
+
+    // Setting locale before buildTerrainSlots() renders signs in English from the first build
+    renderer.setLocale("en");
+    expect(renderer.getLocale()).toBe("en");
+    internal.buildTerrainSlots();
+    renderer.setOwnedExpansions([13]);
+
+    expect(internal.expansionSignTargets).toHaveLength(8);
+    expect(internal.expansionMarkersLayer.children).toHaveLength(16);
+    for (const texts of readSignTexts()) {
+      expect(texts).toEqual(["FOR SALE", "Click to Buy"]);
+    }
+
+    // Switching to Spanish and back to English updates all sign labels without duplicating layer children
+    renderer.setLocale("es");
+    expect(renderer.getLocale()).toBe("es");
+    expect(internal.expansionSignTargets).toHaveLength(8);
+    expect(internal.expansionMarkersLayer.children).toHaveLength(16);
+    for (const texts of readSignTexts()) {
+      expect(texts).toEqual(["EN VENTA", "Clic para comprar"]);
+    }
+
+    renderer.setLocale("en");
+    expect(internal.expansionSignTargets).toHaveLength(8);
+    expect(internal.expansionMarkersLayer.children).toHaveLength(16);
+    for (const texts of readSignTexts()) {
+      expect(texts).toEqual(["FOR SALE", "Click to Buy"]);
+    }
+
+    renderer.destroy();
+  });
+
+  it("respects MAP_SIZE_TILES bounds in drawHoverOverlay()", () => {
+    const hostEl = { clientWidth: 1280, clientHeight: 720 } as HTMLElement;
+    const renderer = new IsoRenderer(hostEl);
+    const internal = renderer as unknown as {
+      ghostSprite: { visible: boolean };
+      drawHoverOverlay: (tx: number, ty: number) => void;
+    };
+
+    renderer.setPlacementPreview({ imgName: "casa1", width: 2, height: 2, valid: true });
+
+    internal.drawHoverOverlay(MAP_SIZE_TILES - 1, MAP_SIZE_TILES - 1);
+    expect(internal.ghostSprite.visible).toBe(true);
+
+    internal.drawHoverOverlay(MAP_SIZE_TILES, 0);
+    expect(internal.ghostSprite.visible).toBe(false);
+
+    internal.drawHoverOverlay(0, MAP_SIZE_TILES);
+    expect(internal.ghostSprite.visible).toBe(false);
+
+    internal.drawHoverOverlay(-1, 0);
+    expect(internal.ghostSprite.visible).toBe(false);
 
     renderer.destroy();
   });
