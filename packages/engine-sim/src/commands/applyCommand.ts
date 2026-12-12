@@ -1,5 +1,6 @@
 import {
-  isPlayableExpansion,
+  PLAYABLE_EXPANSION_IDS,
+  isPurchasableExpansion,
   tileToExpansionId,
   type CommandPayload,
   type CostType,
@@ -164,6 +165,61 @@ function findItemIndex(map: MapState, tx: number, ty: number, itemId?: number): 
   return map.items.findIndex(
     (it) => it[1] === tx && it[2] === ty && (itemId === undefined || it[0] === itemId)
   );
+}
+
+function countOwnedPlayableExpansions(expansions: readonly number[]): number {
+  return PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
+}
+
+function isFootprintInOwnedTerritory(
+  map: MapState,
+  tx: number,
+  ty: number,
+  width: number,
+  height: number
+): boolean {
+  for (let dy = 0; dy < height; dy++) {
+    for (let dx = 0; dx < width; dx++) {
+      const expId = tileToExpansionId(tx - dx, ty - dy);
+      if (expId < 1 || !map.expansions.includes(expId)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function hasBuildingCollision(
+  map: MapState,
+  itemsById: ReadonlyMap<number, GameItem>,
+  ignoreIdx: number,
+  tx: number,
+  ty: number,
+  width: number,
+  height: number,
+  ignoreFarms: boolean
+): boolean {
+  const minX = tx - width + 1;
+  const maxX = tx;
+  const minY = ty - height + 1;
+  const maxY = ty;
+  for (let i = 0; i < map.items.length; i++) {
+    if (i === ignoreIdx) continue;
+    const other = map.items[i]!;
+    const otherDef = itemsById.get(other[0]);
+    if (!otherDef || otherDef.type !== "b") continue;
+    if (ignoreFarms && otherDef.subcatFunctional === SUBCAT_FARM) continue;
+    const ow = Math.max(1, otherDef.width);
+    const oh = Math.max(1, otherDef.height);
+    const oMinX = other[1] - ow + 1;
+    const oMaxX = other[1];
+    const oMinY = other[2] - oh + 1;
+    const oMaxY = other[2];
+    if (minX <= oMaxX && oMinX <= maxX && minY <= oMaxY && oMinY <= maxY) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasAnyBuilding(map: MapState, ids: Set<number>): boolean {
@@ -348,6 +404,16 @@ export function applyCommand(
       const toTy = toInt(args[4]);
       const idx = findItemIndex(map, fromTx, fromTy, itemId);
       if (idx < 0) return { ok: false, error: `Item ${itemId} not found at (${fromTx},${fromTy})`, events };
+      const def = ctx.itemsById.get(itemId);
+      const width = Math.max(1, def?.width ?? 1);
+      const height = Math.max(1, def?.height ?? 1);
+      if (!isFootprintInOwnedTerritory(map, toTx, toTy, width, height)) {
+        return { ok: false, error: `Tile (${toTx},${toTy}) is outside owned territory`, events };
+      }
+      const ignoreFarms = def?.type === "u";
+      if (hasBuildingCollision(map, ctx.itemsById, idx, toTx, toTy, width, height, ignoreFarms)) {
+        return { ok: false, error: `Tile (${toTx},${toTy}) is occupied by another building`, events };
+      }
       const item = map.items[idx]!;
       item[1] = toTx;
       item[2] = toTy;
@@ -556,18 +622,28 @@ export function applyCommand(
       const expId = toInt(args[0]);
       const withCash = Boolean(Number(args[1] ?? 0));
       if (expId < 1 || expId > 25) return { ok: false, error: `Invalid expansion ${expId}`, events };
-      if (!isPlayableExpansion(expId)) return { ok: false, error: `Expansion ${expId} is not purchasable`, events };
-      if (map.expansions.includes(expId)) return { ok: true, events };
+      if (!isPurchasableExpansion(expId, map.expansions)) {
+        return {
+          ok: false,
+          error: map.expansions.includes(expId)
+            ? `Expansion ${expId} is already owned`
+            : `Expansion ${expId} is not purchasable`,
+          events
+        };
+      }
 
-      const ownedCount = Math.max(0, map.expansions.length - 1);
-      const priceEntry = ctx.expansionPrices[Math.min(ownedCount, ctx.expansionPrices.length - 1)];
+      const ownedPlayableCount = countOwnedPlayableExpansions(map.expansions);
+      const tierIdx = Math.max(0, ownedPlayableCount - 1);
+      const priceEntry = ctx.expansionPrices[Math.min(tierIdx, Math.max(0, ctx.expansionPrices.length - 1))];
       const goldCost = Number(priceEntry?.coins ?? 5000);
       const cashCost = Number(priceEntry?.cash ?? 10);
 
-      if (withCash) {
-        if (!debitResource(bag, "c", cashCost)) return { ok: false, error: "Insufficient cash", events };
-      } else {
-        if (!debitResource(bag, "g", goldCost)) return { ok: false, error: "Insufficient gold", events };
+      if (!ctx.adminMode) {
+        if (withCash) {
+          if (!debitResource(bag, "c", cashCost)) return { ok: false, error: "Insufficient cash", events };
+        } else {
+          if (!debitResource(bag, "g", goldCost)) return { ok: false, error: "Insufficient gold", events };
+        }
       }
       map.expansions.push(expId);
       commitBag(save, map, bag);

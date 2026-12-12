@@ -22,6 +22,7 @@ export function WorldMapModal(props: { controller: GameController | null }) {
   const [ranking, setRanking] = useState<{ pid: string; name: string; level: number; wins: number; losses: number }[]>([]);
 
   const questMaps = availableMaps.filter((m) => m.category === "quest" || m.key.startsWith("Arthur"));
+  const ownedPlayableCount = PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
 
   useEffect(() => {
     if (tab === "pvp") {
@@ -76,7 +77,12 @@ export function WorldMapModal(props: { controller: GameController | null }) {
             ["quests", locale === "es" ? `Campañas (${questMaps.length})` : `Quests (${questMaps.length})`],
             ["survival", locale === "es" ? "Supervivencia (5)" : "Survival (5)"],
             ["pvp", locale === "es" ? "Asalto PvP" : "PvP Assault"],
-            ["expansions", locale === "es" ? `Expansiones (${expansions.length}/25)` : `Expansions (${expansions.length}/25)`],
+            [
+              "expansions",
+              locale === "es"
+                ? `Expansiones (${ownedPlayableCount}/${PLAYABLE_EXPANSION_IDS.length})`
+                : `Expansions (${ownedPlayableCount}/${PLAYABLE_EXPANSION_IDS.length})`
+            ],
             ["empires", locale === "es" ? "Partidas (.save.json)" : "Saves (.save.json)"]
           ] as const
         ).map(([id, label]) => (
@@ -179,8 +185,7 @@ export function WorldMapModal(props: { controller: GameController | null }) {
           )}
 
           {tab === "expansions" && (() => {
-            const ownedPlayableCount = PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
-            const tierIdx = Math.max(0, expansions.length - 1);
+            const tierIdx = Math.max(0, ownedPlayableCount - 1);
             const priceEntry = expansionPrices[Math.min(tierIdx, Math.max(0, expansionPrices.length - 1))];
             const nextGoldCost = Number(priceEntry?.coins ?? 5000);
             return (
