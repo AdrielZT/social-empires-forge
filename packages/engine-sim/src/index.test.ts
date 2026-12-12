@@ -153,7 +153,7 @@ describe("economy/formulas", () => {
   });
 
   it("computes University siege discounts, sell refunds, XP levels, and clamped market steps", () => {
-    const catapult = makeTestItem({ id: 600, name: "Catapult", type: "u", cost: 250, costType: "w", subcatFunctional: 75 });
+    const catapult = makeTestItem({ id: 600, name: "Catapult", type: "u", cost: 250, costType: "w", subcatFunctional: 81 });
     const premiumTower = makeTestItem({ id: 700, name: "Cash Tower", type: "b", cost: 25, costType: "c" });
 
     expect(computeEffectiveItemCost(catapult, { hasUniversity: true })).toBe(225);

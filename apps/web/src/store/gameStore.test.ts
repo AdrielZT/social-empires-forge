@@ -8,7 +8,13 @@ import { computeResourcesFromSave, getActiveMap, useGameStore } from "./gameStor
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC_DIR = path.resolve(__dirname, "..");
 
-function makeItem(id: number, type: "b" | "u", population: number): GameItem {
+function makeItem(
+  id: number,
+  type: "b" | "u",
+  population: number,
+  race: GameItem["race"] = "h",
+  subcatFunctional?: number
+): GameItem {
   return {
     id,
     inStore: true,
@@ -28,7 +34,7 @@ function makeItem(id: number, type: "b" | "u", population: number): GameItem {
     collectXp: 0,
     categoryId: 1,
     subcategoryId: 1,
-    subcatFunctional: type === "b" ? 111 : 78,
+    subcatFunctional: subcatFunctional ?? (type === "b" ? 111 : 78),
     minLevel: 1,
     width: 2,
     height: 2,
@@ -47,7 +53,7 @@ function makeItem(id: number, type: "b" | "u", population: number): GameItem {
     population,
     giftLevel: 1,
     costUnitCash: 0,
-    race: "h",
+    race,
     flying: false,
     protect: 0,
     potion: 0,
@@ -130,9 +136,9 @@ function makeMultiMapSave(overrides: Partial<SaveFile> & { defaultMap?: number; 
         expansions: [13, 12, 18],
         increasedPopulation: 5,
         items: [
-          [2, 50, 50, 0, 0, 0, [], {}],
-          [10, 52, 52, 4, 0, 0, [], {}],
-          [10, 54, 54, 4, 0, 0, [], {}]
+          [201, 50, 50, 0, 0, 0, [], {}],
+          [210, 52, 52, 4, 0, 0, [], {}],
+          [210, 54, 54, 4, 0, 0, [], {}]
         ]
       })
     ],
@@ -142,9 +148,11 @@ function makeMultiMapSave(overrides: Partial<SaveFile> & { defaultMap?: number; 
 }
 
 const ITEMS_BY_ID = new Map<number, GameItem>([
-  [1, makeItem(1, "b", 4)],
-  [2, makeItem(2, "b", 8)],
-  [10, makeItem(10, "u", 3)]
+  [1, makeItem(1, "b", 4, "h")],
+  [2, makeItem(2, "b", 8, "h")],
+  [10, makeItem(10, "u", 3, "h")],
+  [201, makeItem(201, "b", 8, "t")],
+  [210, makeItem(210, "u", 3, "t")]
 ]);
 
 describe("@sef/web gameStore — multimap selector & activeMapIndex", () => {
@@ -244,6 +252,61 @@ describe("@sef/web gameStore — multimap selector & activeMapIndex", () => {
       expansions: [13],
       biome: "terreno"
     });
+  });
+
+  it("computeResourcesFromSave excludes enemies/animals, counts garrisoned/queued player units, and honors map.race", () => {
+    const richCatalog = new Map<number, GameItem>([
+      [1, makeItem(1, "b", 3, "h", 111)],       // Human House (+3 max on human map)
+      [10, makeItem(10, "b", 0, "h", 122)],     // Human Farm (garrison holder)
+      [28, makeItem(28, "b", 0, "h", 311)],     // Barracks (training queue holder)
+      [261, makeItem(261, "b", 25, "a", 511)],  // Shared Wonder (+25 max on any map)
+      [135, makeItem(135, "b", 2, "t", 111)],   // Troll Cave (+2 max on troll map, ignored on human)
+      [500, makeItem(500, "u", 1, "h", 71)],    // Villager (1 pop)
+      [512, makeItem(512, "u", 2, "h", 79)],    // Light Knight (2 pop)
+      [525, makeItem(525, "u", 1, "t", 78)],    // Small Troll (enemy on human, owned on troll)
+      [558, makeItem(558, "u", 2, "e", 78)],    // Enemy Skeleton (always excluded)
+      [504, makeItem(504, "u", 1, "n", 74)],    // Cow (animal subcat 74, excluded)
+      [523, makeItem(523, "u", 1, "n", 82)]     // Wolf (animal subcat 82, excluded)
+    ]);
+
+    const save = makeMultiMapSave({
+      maps: [
+        makeMap(0, {
+          race: "h",
+          increasedPopulation: 0,
+          items: [
+            [1, 46, 46, 0, 0, 0, [], {}],
+            [10, 48, 48, 0, 0, 0, [500, 525], {}],          // 1 villager + 1 enemy troll garrisoned -> only +1
+            [28, 50, 50, 0, 0, 0, [], { queue: [512] }],    // 1 knight queued -> +2
+            [261, 52, 52, 0, 0, 0, [], {}],                 // Shared Wonder -> +25 max
+            [135, 54, 54, 0, 0, 0, [], {}],                 // Enemy Troll Cave -> ignored
+            [500, 42, 42, 4, 0, 0, [], {}],                 // 1 villager on map -> +1
+            [525, 43, 43, 4, 0, 0, [], {}],                 // Enemy Troll -> ignored
+            [558, 44, 44, 4, 0, 0, [], {}],                 // Enemy Skeleton -> ignored
+            [504, 45, 45, 4, 0, 0, [], {}],                 // Cow -> ignored
+            [523, 47, 47, 4, 0, 0, [], {}]                  // Wolf -> ignored
+          ]
+        }),
+        makeMap(1, {
+          race: "t",
+          increasedPopulation: 0,
+          items: [
+            [135, 46, 46, 0, 0, 0, [], {}],                 // Troll Cave -> +2 max
+            [525, 48, 48, 4, 0, 0, [], {}],                 // Owned Small Troll -> +1 used
+            [512, 50, 50, 4, 0, 0, [], {}],                 // Human Knight -> excluded on troll map
+            [523, 52, 52, 4, 0, 0, [], {}]                  // Wolf -> excluded
+          ]
+        })
+      ]
+    });
+
+    const humanRes = computeResourcesFromSave(save, richCatalog, 0);
+    expect(humanRes.resources.population).toBe(4);      // 1 (map) + 1 (garrison) + 2 (queue)
+    expect(humanRes.resources.maxPopulation).toBe(38);  // 10 + 3 (House) + 25 (Wonder)
+
+    const trollRes = computeResourcesFromSave(save, richCatalog, 1);
+    expect(trollRes.resources.population).toBe(1);      // 1 Small Troll
+    expect(trollRes.resources.maxPopulation).toBe(12);  // 10 + 2 (Troll Cave)
   });
 
   it("useGameStore initializes activeMapIndex=0, honors default_map, switches maps, and handles save transitions safely", () => {
