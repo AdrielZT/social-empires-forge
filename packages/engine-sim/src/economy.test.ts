@@ -7,6 +7,7 @@ import {
   BLACKSMITH_DISCOUNT_SUBCATS,
   BUILDING_BLACKSMITH_IDS,
   BUILDING_UNIVERSITY_IDS,
+  SUBCAT_BUILDING_TOWNHALL,
   UNIVERSITY_DISCOUNT_SUBCATS,
   applyCommand,
   computeEffectiveItemCost,
@@ -492,5 +493,189 @@ describe("B3-01: Authoritative population, unitsLimit, and TOWNHALL_HOUSE_LIMIT 
     const noGlobalCtx = makeCtx([th1, th2, trollHall, house], { globals: {} });
     expect(getTownHallHouseLimit(save.maps[0]!, noGlobalCtx.itemsById, noGlobalCtx.globals)).toBeNull();
     expect(applyCommand(save, { cmd: "buy", args: [1, 55, 55, 0] }, noGlobalCtx).ok).toBe(true);
+  });
+});
+
+describe("B3-02: Storage store_item and place_stored_item", () => {
+  it("stores an upgradeable building and places it back free of resource cost or XP while deleting empty store key", () => {
+    const house1 = makeItem({
+      id: 1,
+      name: "House I",
+      type: "b",
+      subcatFunctional: 111,
+      width: 2,
+      height: 2,
+      cost: 120,
+      costType: "w",
+      xp: 25,
+      upgradesTo: 2
+    });
+    const house2 = makeItem({ id: 2, name: "House II", type: "b", subcatFunctional: 111, width: 2, height: 2 });
+    const ctx = makeCtx([house1, house2]);
+    const save = makeSave({
+      coins: 500,
+      wood: 400,
+      stone: 300,
+      food: 200,
+      xp: 10,
+      items: [[1, 46, 46, 0, 100, 0, [], {}]]
+    });
+
+    const stored = applyCommand(save, { cmd: "store_item", args: [46, 46, 1] }, ctx);
+    expect(stored.ok).toBe(true);
+    expect(save.maps[0]!.items).toHaveLength(0);
+    expect(save.maps[0]!.store["1"]).toBe(1);
+
+    const coinsBefore = save.maps[0]!.coins;
+    const woodBefore = save.maps[0]!.wood;
+    const stoneBefore = save.maps[0]!.stone;
+    const foodBefore = save.maps[0]!.food;
+    const cashBefore = save.playerInfo.cash;
+    const xpBefore = save.maps[0]!.xp;
+
+    const placed = applyCommand(save, { cmd: "place_stored_item", args: [1, 48, 48, 0] }, ctx);
+    expect(placed.ok).toBe(true);
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[0]!.items[0]![0]).toBe(1);
+    expect(save.maps[0]!.items[0]![1]).toBe(48);
+    expect(save.maps[0]!.items[0]![2]).toBe(48);
+    expect("1" in save.maps[0]!.store).toBe(false);
+
+    expect(save.maps[0]!.coins).toBe(coinsBefore);
+    expect(save.maps[0]!.wood).toBe(woodBefore);
+    expect(save.maps[0]!.stone).toBe(stoneBefore);
+    expect(save.maps[0]!.food).toBe(foodBefore);
+    expect(save.playerInfo.cash).toBe(cashBefore);
+    expect(save.maps[0]!.xp).toBe(xpBefore);
+  });
+
+  it("places stored non-store high-minLevel items with zero resources at level 1 and decrements store count", () => {
+    const specialDragon = makeItem({
+      id: 999,
+      name: "Mythic Event Dragon",
+      type: "u",
+      inStore: false,
+      minLevel: 99,
+      cost: 500,
+      costType: "c",
+      population: 1,
+      xp: 900
+    });
+    const ctx = makeCtx([specialDragon]);
+    const save = makeSave({
+      level: 1,
+      coins: 0,
+      wood: 0,
+      stone: 0,
+      food: 0,
+      xp: 0,
+      store: { "999": 2 }
+    });
+    save.playerInfo.cash = 0;
+
+    const placed = applyCommand(save, { cmd: "place_stored_item", args: [999, 50, 50, 4] }, ctx);
+    expect(placed.ok).toBe(true);
+    expect(save.maps[0]!.store["999"]).toBe(1);
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[0]!.items[0]![0]).toBe(999);
+    expect(save.maps[0]!.xp).toBe(0);
+    expect(save.playerInfo.cash).toBe(0);
+  });
+
+  it("validates owned territory footprint and building collisions in place_stored_item while allowing units on farms", () => {
+    const house2x2 = makeItem({ id: 1, name: "House I", type: "b", subcatFunctional: 111, width: 2, height: 2 });
+    const barracks = makeItem({ id: 28, name: "Barracks", type: "b", subcatFunctional: 311, width: 2, height: 2 });
+    const farm = makeItem({ id: 10, name: "Farm", type: "b", subcatFunctional: 122, width: 2, height: 2 });
+    const knight = makeItem({ id: 508, name: "Knight", type: "u", subcatFunctional: 78, width: 1, height: 1, population: 1 });
+    const ctx = makeCtx([house2x2, barracks, farm, knight]);
+
+    const save = makeSave({
+      expansions: [13], // tiles [40..59] x [40..59]
+      items: [
+        [28, 46, 46, 0, 0, 0, [], {}], // occupies [45..46] x [45..46]
+        [10, 52, 52, 0, 0, 0, [], {}]  // farm occupies [51..52] x [51..52]
+      ],
+      store: { "1": 1, "508": 2 }
+    });
+
+    // Outside owned expansion altogether
+    const outside = applyCommand(save, { cmd: "place_stored_item", args: [1, 10, 10, 0] }, ctx);
+    expect(outside.ok).toBe(false);
+    expect(outside.error).toContain("outside owned territory");
+    expect(save.maps[0]!.store["1"]).toBe(1);
+
+    // Multi-tile building whose anchor (40,40) is inside expansion 13, but footprint [39..40] spills outside
+    const spillover = applyCommand(save, { cmd: "place_stored_item", args: [1, 40, 40, 0] }, ctx);
+    expect(spillover.ok).toBe(false);
+    expect(spillover.error).toContain("outside owned territory");
+    expect(save.maps[0]!.store["1"]).toBe(1);
+
+    // Collision with solid building
+    const collideSolid = applyCommand(save, { cmd: "place_stored_item", args: [1, 47, 47, 0] }, ctx);
+    expect(collideSolid.ok).toBe(false);
+    expect(collideSolid.error).toContain("occupied by another building");
+    expect(save.maps[0]!.store["1"]).toBe(1);
+
+    // Unit on solid building fails without consuming store
+    const unitOnSolid = applyCommand(save, { cmd: "place_stored_item", args: [508, 46, 46, 4] }, ctx);
+    expect(unitOnSolid.ok).toBe(false);
+    expect(save.maps[0]!.store["508"]).toBe(2);
+
+    // Unit on farm succeeds and decrements store
+    const unitOnFarm = applyCommand(save, { cmd: "place_stored_item", args: [508, 52, 52, 4] }, ctx);
+    expect(unitOnFarm.ok).toBe(true);
+    expect(save.maps[0]!.store["508"]).toBe(1);
+  });
+
+  it("blocks storing the Town Hall in store_item", () => {
+    const townHall = makeItem({
+      id: 26,
+      name: "Town Hall",
+      type: "b",
+      subcatFunctional: SUBCAT_BUILDING_TOWNHALL,
+      width: 4,
+      height: 4
+    });
+    const ctx = makeCtx([townHall]);
+    const save = makeSave({
+      items: [[26, 50, 50, 0, 0, 0, [], {}]]
+    });
+
+    const res = applyCommand(save, { cmd: "store_item", args: [50, 50, 26] }, ctx);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("Town Hall");
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[0]!.store).toEqual({});
+  });
+
+  it("isolates store_item and place_stored_item to activeMapIndex without mutating maps[0]", () => {
+    const house = makeItem({ id: 1, name: "House I", type: "b", subcatFunctional: 111, width: 2, height: 2, upgradesTo: 2 });
+    const ctx = makeCtx([house]);
+    const save = makeSave(
+      {
+        items: [[1, 45, 45, 0, 0, 0, [], {}]],
+        store: {}
+      },
+      [
+        makeMap(1, {
+          items: [[1, 48, 48, 0, 0, 0, [], {}]],
+          store: {}
+        })
+      ]
+    );
+
+    const stored = applyCommand(save, { cmd: "store_item", args: [48, 48, 1] }, ctx, 1);
+    expect(stored.ok).toBe(true);
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[0]!.store).toEqual({});
+    expect(save.maps[1]!.items).toHaveLength(0);
+    expect(save.maps[1]!.store["1"]).toBe(1);
+
+    const placed = applyCommand(save, { cmd: "place_stored_item", args: [1, 52, 52, 0] }, ctx, 1);
+    expect(placed.ok).toBe(true);
+    expect(save.maps[0]!.items).toHaveLength(1);
+    expect(save.maps[1]!.items).toHaveLength(1);
+    expect(save.maps[1]!.items[0]![1]).toBe(52);
+    expect("1" in save.maps[1]!.store).toBe(false);
   });
 });

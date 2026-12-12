@@ -211,6 +211,26 @@ export class GameController {
     return null;
   }
 
+  private isFootprintOwned(
+    expansions: readonly number[],
+    tx: number,
+    ty: number,
+    width: number,
+    height: number
+  ): boolean {
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) {
+        const expId = tileToExpansionId(tx - dx, ty - dy);
+        if (expId < 1 || !expansions.includes(expId)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private findFreeTileNear(originTx: number, originTy: number, maxRadius = 4): { tx: number; ty: number } {
     for (let r = 1; r <= maxRadius; r++) {
       for (let dx = -r; dx <= r; dx++) {
@@ -604,8 +624,14 @@ export class GameController {
 
   private handleEscape(): void {
     const store = useGameStore.getState();
-    if (store.placingItemId !== null || store.castingMagicId !== null || store.movingEntityUid !== null) {
+    if (
+      store.placingItemId !== null ||
+      store.placingStoredItemId !== null ||
+      store.castingMagicId !== null ||
+      store.movingEntityUid !== null
+    ) {
       store.setPlacingItemId(null);
+      store.setPlacingStoredItemId(null);
       store.setCastingMagicId(null);
       store.setMovingEntityUid(null);
       this.renderer.setPlacementPreview(null);
@@ -1070,6 +1096,23 @@ export class GameController {
     }
   }
 
+  async placeStoredItem(itemId: number, tx: number, ty: number): Promise<void> {
+    const store = useGameStore.getState();
+    const def = store.itemsById.get(itemId);
+    if (!def) return;
+    const orientation = def.type === "u" ? 4 : 0;
+    const ok = await this.sendCommands([{ cmd: "place_stored_item", args: [itemId, tx, ty, orientation] }]);
+    if (ok && this.battle && store.playMode === "village") {
+      const ent = this.battle.spawnFromItem(itemId, tx, ty, "player", orientation);
+      if (ent && ent.type === "u") {
+        this.battle.setUnitsStance([ent.uid], isVillagerEntity(ent) ? "stand" : "defensive");
+      }
+      store.setPlacingStoredItemId(null);
+      this.renderer.setPlacementPreview(null);
+      this.syncRendererSnapshot();
+    }
+  }
+
   openSpecialBuildingInterior(itemId: number, subcat: number, tx: number, ty: number): boolean {
     const spec = resolveSpecialBuildingInterior(itemId, subcat);
     if (!spec) return false;
@@ -1393,11 +1436,17 @@ export class GameController {
   }
 
   async storeSelected(): Promise<void> {
-    const sel = useGameStore.getState().selectedSummary;
+    const store = useGameStore.getState();
+    const sel = store.selectedSummary;
     if (!sel) return;
+    if (sel.subcatFunctional === SUBCAT_BUILDING_TOWNHALL) {
+      this.notify(store.locale === "es" ? "No puedes guardar tu Ayuntamiento" : "You cannot store your Town Hall");
+      return;
+    }
     const ok = await this.sendCommands([{ cmd: "store_item", args: [sel.tx, sel.ty, sel.itemId] }]);
-    if (ok && useGameStore.getState().activeSave) {
-      this.loadPersistentVillage(useGameStore.getState().activeSave!);
+    const nextState = useGameStore.getState();
+    if (ok && nextState.activeSave) {
+      this.loadPersistentVillage(nextState.activeSave, nextState.activeMapIndex);
     }
   }
 
@@ -1506,12 +1555,12 @@ export class GameController {
       return;
     }
 
-    if (store.placingItemId !== null) {
+    const activePlacingId = store.placingStoredItemId ?? store.placingItemId;
+    if (activePlacingId !== null) {
       this.setContextualCursor(CURSORS.spell);
-      const def = store.itemsById.get(store.placingItemId);
+      const def = store.itemsById.get(activePlacingId);
       if (def) {
-        const expId = tileToExpansionId(tx, ty);
-        const owned = store.expansions.includes(expId);
+        const owned = this.isFootprintOwned(store.expansions, tx, ty, def.width, def.height);
         const free = this.grid.canPlace(tx, ty, def.width, def.height);
         this.renderer.setPlacementPreview({
           imgName: def.imgName,
@@ -1667,6 +1716,7 @@ export class GameController {
     if (button === 2) {
       if (
         store.placingItemId !== null ||
+        store.placingStoredItemId !== null ||
         store.castingMagicId !== null ||
         store.movingEntityUid !== null ||
         store.cursorTool === "bulldoze"
@@ -1716,12 +1766,27 @@ export class GameController {
       return;
     }
 
+    // Left-click when placing building/unit from storage
+    if (store.placingStoredItemId !== null) {
+      const def = store.itemsById.get(store.placingStoredItemId);
+      if (!def) return;
+      const owned = this.isFootprintOwned(store.expansions, tx, ty, def.width, def.height);
+      const free = this.grid.canPlace(tx, ty, def.width, def.height);
+      if (!owned || !free) {
+        this.notify(store.locale === "es" ? "Terreno bloqueado o fuera de tu imperio" : "Blocked or outside owned land");
+        return;
+      }
+      await this.placeStoredItem(def.id, tx, ty);
+      return;
+    }
+
     // Left-click when placing building/unit from shop
     if (store.placingItemId !== null) {
       const def = store.itemsById.get(store.placingItemId);
       if (!def) return;
-      const expId = tileToExpansionId(tx, ty);
-      if (!store.expansions.includes(expId) || !this.grid.canPlace(tx, ty, def.width, def.height)) {
+      const owned = this.isFootprintOwned(store.expansions, tx, ty, def.width, def.height);
+      const free = this.grid.canPlace(tx, ty, def.width, def.height);
+      if (!owned || !free) {
         this.notify(store.locale === "es" ? "Terreno bloqueado o fuera de tu imperio" : "Blocked or outside owned land");
         return;
       }

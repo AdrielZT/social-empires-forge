@@ -5,6 +5,7 @@ import {
   SUBCAT_BUILDING_FARM,
   SUBCAT_BUILDING_MILL,
   SUBCAT_BUILDING_MINE,
+  SUBCAT_BUILDING_TOWNHALL,
   type StanceMode
 } from "@sef/engine-sim";
 import { assetsBaseUrl } from "../api/paths.js";
@@ -107,6 +108,9 @@ export function ExtendedPortrait(props: {
       def.subcatFunctional === SUBCAT_BUILDING_MILL ||
       COLLECT_VARIABLE_IDS.has(def.id));
   const specialInterior = def.type === "b" ? resolveSpecialBuildingInterior(def.id, def.subcatFunctional) : null;
+  const isTownHall = def.type === "b" && def.subcatFunctional === SUBCAT_BUILDING_TOWNHALL;
+  const canStore = !isTownHall;
+  const hasBothUpgradeAndStore = Boolean(upgradeDef && canStore);
 
   const hpPct = Math.max(0, Math.min(100, (sel.hp / Math.max(1, sel.maxHp)) * 100));
   const limitPct = sel.limitMax > 0 ? Math.min(100, Math.round((sel.limitGauge / sel.limitMax) * 100)) : 0;
@@ -355,9 +359,9 @@ export function ExtendedPortrait(props: {
         </div>
       </div>
 
-      {/* Right: Classic 2x2 Square Iconic Tool Grid (`Move`, `Rotate`, `Store`, `Sell`, `Upgrade`) matching `image_5.png` */}
+      {/* Right: Classic Square Iconic Tool Grid (`Move`, `Rotate`, `Upgrade`, `Store`, `Sell`) matching `image_5.png` */}
       {playMode === "village" && sel.team === "player" && !isResourceNode && (
-        <div className="grid shrink-0 grid-cols-2 gap-1 border-l border-[#cfa045] pl-2">
+        <div className={`grid shrink-0 ${hasBothUpgradeAndStore ? "grid-cols-3" : "grid-cols-2"} gap-1 border-l border-[#cfa045] pl-2`}>
           <button
             type="button"
             onClick={props.onStartMove}
@@ -376,9 +380,10 @@ export function ExtendedPortrait(props: {
             <HudIcon name="rotate" className="h-4 w-4" />
             <span>{locale === "es" ? "Rotar" : "Turn"}</span>
           </button>
-          {upgradeDef ? (
+          {upgradeDef && (
             <button
               type="button"
+              data-testid="btn-upgrade-entity"
               onClick={props.onUpgrade}
               title={`${locale === "es" ? "Mejorar" : "Upgrade"} → ${upgradeDef.name}`}
               className="sp-btn-green flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"
@@ -386,9 +391,11 @@ export function ExtendedPortrait(props: {
               <span>⬆</span>
               <span>{locale === "es" ? "Subir" : "Up"}</span>
             </button>
-          ) : (
+          )}
+          {canStore && (
             <button
               type="button"
+              data-testid="btn-store-entity"
               onClick={props.onStore}
               title={locale === "es" ? "Guardar en Almacén" : "Store in Warehouse"}
               className="se-icon-btn flex h-9 w-9 flex-col items-center justify-center rounded-md text-[9px] font-black cursor-pointer"

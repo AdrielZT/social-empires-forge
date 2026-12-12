@@ -190,6 +190,7 @@ interface GameStoreState {
 
   // Interactive tools & QoL control groups (1..9)
   placingItemId: number | null;
+  placingStoredItemId: number | null;
   movingEntityUid: number | null;
   castingMagicId: number | null;
   selectedUids: number[];
@@ -217,6 +218,7 @@ interface GameStoreState {
   setExpandModalExpId: (expId: number | null) => void;
   setVisitingNeighbor: (neighbor: VisitingNeighborState | null) => void;
   setPlacingItemId: (id: number | null) => void;
+  setPlacingStoredItemId: (id: number | null) => void;
   setMovingEntityUid: (uid: number | null) => void;
   setCastingMagicId: (id: number | null) => void;
   setActiveBiome: (biome: TerrainSkin) => void;
@@ -327,6 +329,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   visitingNeighbor: null,
 
   placingItemId: null,
+  placingStoredItemId: null,
   movingEntityUid: null,
   castingMagicId: null,
   selectedUids: [],
@@ -364,6 +367,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       cursorTool,
       placingItemId: null,
+      placingStoredItemId: null,
       movingEntityUid: null,
       castingMagicId: null
     }),
@@ -383,14 +387,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setPlacingItemId: (placingItemId) =>
     set({
       placingItemId,
+      placingStoredItemId: null,
       castingMagicId: null,
       movingEntityUid: null,
       cursorTool: placingItemId !== null ? "normal" : get().cursorTool
+    }),
+  setPlacingStoredItemId: (placingStoredItemId) =>
+    set({
+      placingStoredItemId,
+      placingItemId: null,
+      castingMagicId: null,
+      movingEntityUid: null,
+      cursorTool: placingStoredItemId !== null ? "normal" : get().cursorTool
     }),
   setMovingEntityUid: (movingEntityUid) =>
     set({
       movingEntityUid,
       placingItemId: null,
+      placingStoredItemId: null,
       castingMagicId: null,
       cursorTool: movingEntityUid !== null ? "normal" : get().cursorTool
     }),
@@ -398,6 +412,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       castingMagicId,
       placingItemId: null,
+      placingStoredItemId: null,
       movingEntityUid: null,
       cursorTool: castingMagicId !== null ? "normal" : get().cursorTool
     }),

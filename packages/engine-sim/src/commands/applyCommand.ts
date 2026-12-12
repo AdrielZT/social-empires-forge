@@ -48,6 +48,7 @@ import {
   isPlayerOwnedItem,
   type ResourceBag
 } from "../economy/formulas.js";
+import { SUBCAT_BUILDING_TOWNHALL } from "../combat/BattleEngine.js";
 
 export interface LevelTableEntry {
   level?: number | string;
@@ -633,6 +634,10 @@ export function applyCommand(
       const itemId = toInt(args[2]);
       const idx = findItemIndex(map, tx, ty, itemId);
       if (idx < 0) return { ok: false, error: `Item ${itemId} not found at (${tx},${ty})`, events };
+      const def = ctx.itemsById.get(itemId);
+      if (def?.subcatFunctional === SUBCAT_BUILDING_TOWNHALL) {
+        return { ok: false, error: "Cannot store Town Hall", events };
+      }
       map.items.splice(idx, 1);
       const key = String(itemId);
       map.store[key] = (map.store[key] ?? 0) + 1;
@@ -650,6 +655,15 @@ export function applyCommand(
       if (count <= 0) return { ok: false, error: `Item ${itemId} not in storage`, events };
       const def = ctx.itemsById.get(itemId);
       if (def) {
+        const width = Math.max(1, def.width);
+        const height = Math.max(1, def.height);
+        if (!isFootprintInOwnedTerritory(map, tx, ty, width, height)) {
+          return { ok: false, error: `Tile (${tx},${ty}) is outside owned territory`, events };
+        }
+        const ignoreFarms = def.type === "u";
+        if (hasBuildingCollision(map, ctx.itemsById, -1, tx, ty, width, height, ignoreFarms)) {
+          return { ok: false, error: `Tile (${tx},${ty}) is occupied by another building`, events };
+        }
         const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: false });
         if (limitErr) return { ok: false, error: limitErr, events };
       }

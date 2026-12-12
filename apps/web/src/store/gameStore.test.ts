@@ -453,3 +453,72 @@ describe("@sef/web gameStore — B2-06 dead input/store code removal", () => {
     expect(controllerSrc).toMatch(/\bhandleEntitySelect\b/);
   });
 });
+
+describe("@sef/web gameStore — B3-02 placingStoredItemId and storage UI wiring", () => {
+  beforeEach(() => {
+    useGameStore.setState({
+      cursorTool: "normal",
+      placingItemId: null,
+      placingStoredItemId: null,
+      movingEntityUid: null,
+      castingMagicId: null
+    });
+  });
+
+  it("initializes placingStoredItemId as null and enforces mutual exclusion across all placement/tool setters", () => {
+    expect(useGameStore.getState().placingStoredItemId).toBeNull();
+
+    useGameStore.setState({
+      cursorTool: "bulldoze",
+      placingItemId: 101,
+      movingEntityUid: 12,
+      castingMagicId: 4
+    });
+
+    useGameStore.getState().setPlacingStoredItemId(508);
+    expect(useGameStore.getState().placingStoredItemId).toBe(508);
+    expect(useGameStore.getState().placingItemId).toBeNull();
+    expect(useGameStore.getState().movingEntityUid).toBeNull();
+    expect(useGameStore.getState().castingMagicId).toBeNull();
+    expect(useGameStore.getState().cursorTool).toBe("normal");
+
+    useGameStore.getState().setPlacingItemId(105);
+    expect(useGameStore.getState().placingItemId).toBe(105);
+    expect(useGameStore.getState().placingStoredItemId).toBeNull();
+
+    useGameStore.getState().setPlacingStoredItemId(508);
+    useGameStore.getState().setMovingEntityUid(7);
+    expect(useGameStore.getState().movingEntityUid).toBe(7);
+    expect(useGameStore.getState().placingStoredItemId).toBeNull();
+
+    useGameStore.getState().setPlacingStoredItemId(508);
+    useGameStore.getState().setCastingMagicId(2);
+    expect(useGameStore.getState().castingMagicId).toBe(2);
+    expect(useGameStore.getState().placingStoredItemId).toBeNull();
+
+    useGameStore.getState().setPlacingStoredItemId(508);
+    useGameStore.getState().setCursorTool("box_select");
+    expect(useGameStore.getState().cursorTool).toBe("box_select");
+    expect(useGameStore.getState().placingStoredItemId).toBeNull();
+  });
+
+  it("wires SystemsModal storage Place to setPlacingStoredItemId, ExtendedPortrait Store beside Upgrade (except Town Hall), and GameController placeStoredItem", () => {
+    const systemsSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "components/SystemsModal.tsx"), "utf-8");
+    const portraitSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "components/ExtendedPortrait.tsx"), "utf-8");
+    const controllerSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "engine/GameController.ts"), "utf-8");
+    const appSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "App.tsx"), "utf-8");
+
+    expect(systemsSrc).toMatch(/\bsetPlacingStoredItemId\b/);
+    expect(systemsSrc).not.toMatch(/\bsetPlacingItemId\b/);
+
+    expect(portraitSrc).toMatch(/\bSUBCAT_BUILDING_TOWNHALL\b/);
+    expect(portraitSrc).toMatch(/data-testid="btn-upgrade-entity"/);
+    expect(portraitSrc).toMatch(/data-testid="btn-store-entity"/);
+    expect(portraitSrc).not.toMatch(/upgradeDef\s*\?\s*\(/);
+
+    expect(controllerSrc).toMatch(/cmd:\s*"place_stored_item"/);
+    expect(controllerSrc).toMatch(/storeSelected[\s\S]*SUBCAT_BUILDING_TOWNHALL/);
+
+    expect(appSrc).toMatch(/setPlacingStoredItemId\(null\)/);
+  });
+});
