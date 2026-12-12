@@ -170,7 +170,6 @@ export class GameController {
     this.renderer = new IsoRenderer(
       hostEl,
       {
-        onEntitySelect: (ent, additive) => this.handleEntitySelect(ent, additive),
         onBoxSelect: (uids) => this.handleBoxSelect(uids),
         onTileHover: (tx, ty, hit) => this.handleTileHover(tx, ty, hit),
         onTileClick: (tx, ty, button, hit, mods) => void this.handleTileClick(tx, ty, button, hit, mods),
