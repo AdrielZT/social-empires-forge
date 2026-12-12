@@ -1,4 +1,4 @@
-import type { CostType, GameItem } from "@sef/shared-types";
+import type { CostType, GameItem, MapState } from "@sef/shared-types";
 
 export const COLLECT_MULTIPLIERS = [0.0, 0.5, 1.0, 2.0, 3.0] as const;
 
@@ -33,17 +33,21 @@ export const REGEN_ORE_DURATION_SEC = 10800; // 3 hours
 export const PEASANT_IDS = new Set([500, 501]);
 
 export const BLACKSMITH_DISCOUNT_SUBCATS = new Set([
-  72, // SUBCATFUNC_UNIT_ARCHER
-  73, // SUBCATFUNC_UNIT_FOOTMAN
-  74  // SUBCATFUNC_UNIT_MOUNTED
+  78, // SUBCATFUNC_UNIT_FOOTMAN
+  79, // SUBCATFUNC_UNIT_MOUNTED
+  80  // SUBCATFUNC_UNIT_ARCHER
 ]);
 
 export const UNIVERSITY_DISCOUNT_SUBCATS = new Set([
-  75 // SUBCATFUNC_UNIT_SIEGE
+  81 // SUBCATFUNC_UNIT_SIEGE
 ]);
 
-export const BUILDING_BLACKSMITH_IDS = new Set([18]);
-export const BUILDING_UNIVERSITY_IDS = new Set([25]);
+export const BUILDING_BLACKSMITH_IDS = new Set([22]); // Blacksmith (18 is Stone Mine III)
+export const BUILDING_UNIVERSITY_IDS = new Set([25]); // University
+
+export const BASE_MAP_POPULATION = 10;
+export const SUBCAT_BUILDING_HOUSE = 111;
+export const WILD_ANIMAL_SUBCATS = new Set([74, 75, 82, 88, 90]);
 
 export interface ResourceBag {
   coins: number;
@@ -80,12 +84,146 @@ export function computeEffectiveItemCost(
   opts: { hasBlacksmith?: boolean; hasUniversity?: boolean } = {}
 ): number {
   let discount = 0;
-  if (opts.hasBlacksmith && BLACKSMITH_DISCOUNT_SUBCATS.has(item.subcatFunctional)) {
-    discount = 0.1;
-  } else if (opts.hasUniversity && UNIVERSITY_DISCOUNT_SUBCATS.has(item.subcatFunctional)) {
-    discount = 0.1;
+  if (item.type === "u") {
+    if (opts.hasBlacksmith && BLACKSMITH_DISCOUNT_SUBCATS.has(item.subcatFunctional)) {
+      discount = 0.1;
+    } else if (opts.hasUniversity && UNIVERSITY_DISCOUNT_SUBCATS.has(item.subcatFunctional)) {
+      discount = 0.1;
+    }
   }
   return Math.max(0, Math.floor(item.cost * (1 - discount)));
+}
+
+export function isPlayerOwnedItem(def: GameItem, mapRace = "h"): boolean {
+  if (WILD_ANIMAL_SUBCATS.has(def.subcatFunctional)) {
+    return false;
+  }
+  const resolvedRace = mapRace || "h";
+  return def.race === resolvedRace || def.race === "a";
+}
+
+export function computeMapPopulation(
+  map: MapState,
+  itemsById: ReadonlyMap<number, GameItem>
+): { used: number; max: number } {
+  let used = 0;
+  let max = BASE_MAP_POPULATION + (map.increasedPopulation ?? 0);
+  const mapRace = map.race || "h";
+
+  for (const tuple of map.items) {
+    const def = itemsById.get(tuple[0]);
+    if (!def || !isPlayerOwnedItem(def, mapRace)) continue;
+
+    if (def.type === "u") {
+      used += Math.max(0, def.population);
+    } else {
+      if (def.population > 0) {
+        max += def.population;
+      }
+      if (Array.isArray(tuple[6])) {
+        for (const gId of tuple[6]) {
+          const gDef = itemsById.get(gId);
+          if (gDef && gDef.type === "u" && isPlayerOwnedItem(gDef, mapRace)) {
+            used += Math.max(0, gDef.population);
+          }
+        }
+      }
+      const attrs = tuple[7];
+      const queue = attrs && typeof attrs === "object" ? attrs.queue : undefined;
+      if (Array.isArray(queue)) {
+        for (const qRaw of queue) {
+          const qDef = itemsById.get(Number(qRaw));
+          if (qDef && qDef.type === "u" && isPlayerOwnedItem(qDef, mapRace)) {
+            used += Math.max(0, qDef.population);
+          }
+        }
+      }
+    }
+  }
+
+  return { used, max };
+}
+
+export function countOwnedItemInstances(
+  map: MapState,
+  itemId: number,
+  opts: { includeStorage?: boolean } = {}
+): number {
+  let count = 0;
+  for (const tuple of map.items) {
+    if (tuple[0] === itemId) {
+      count += 1;
+    }
+    if (Array.isArray(tuple[6])) {
+      for (const gId of tuple[6]) {
+        if (gId === itemId) {
+          count += 1;
+        }
+      }
+    }
+    const attrs = tuple[7];
+    const queue = attrs && typeof attrs === "object" ? attrs.queue : undefined;
+    if (Array.isArray(queue)) {
+      for (const qRaw of queue) {
+        if (Number(qRaw) === itemId) {
+          count += 1;
+        }
+      }
+    }
+  }
+  if (opts.includeStorage) {
+    const storedRaw = Number(map.store?.[String(itemId)] ?? 0);
+    if (Number.isFinite(storedRaw) && storedRaw > 0) {
+      count += Math.trunc(storedRaw);
+    }
+    if (Array.isArray(map.warehousedUnits)) {
+      for (const wId of map.warehousedUnits) {
+        if (wId === itemId) {
+          count += 1;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+export function countOwnedHouses(
+  map: MapState,
+  itemsById: ReadonlyMap<number, GameItem>
+): number {
+  const mapRace = map.race || "h";
+  let count = 0;
+  for (const tuple of map.items) {
+    const def = itemsById.get(tuple[0]);
+    if (def && def.type === "b" && def.subcatFunctional === SUBCAT_BUILDING_HOUSE && isPlayerOwnedItem(def, mapRace)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function getTownHallHouseLimit(
+  map: MapState,
+  itemsById: ReadonlyMap<number, GameItem>,
+  globals: Readonly<Record<string, unknown>>
+): number | null {
+  const rawTable = globals.TOWNHALL_HOUSE_LIMIT;
+  if (!rawTable || typeof rawTable !== "object" || Array.isArray(rawTable)) {
+    return null;
+  }
+  const limitTable = rawTable as Record<string, unknown>;
+  const mapRace = map.race || "h";
+  let bestLimit: number | null = null;
+  for (const tuple of map.items) {
+    const limit = Number(limitTable[String(tuple[0])]);
+    if (!Number.isFinite(limit) || limit <= 0) continue;
+    const def = itemsById.get(tuple[0]);
+    if (def && !isPlayerOwnedItem(def, mapRace)) continue;
+    if (bestLimit === null || limit > bestLimit) {
+      bestLimit = limit;
+    }
+  }
+  return bestLimit;
 }
 
 export function canAfford(bag: ResourceBag, costType: CostType, amount: number): boolean {

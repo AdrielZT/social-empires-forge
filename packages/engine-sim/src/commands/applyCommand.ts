@@ -29,17 +29,23 @@ import {
   NEST_TOTAL_STEPS,
   REGEN_ORE_DURATION_SEC,
   STONE_ORE_IDS,
+  SUBCAT_BUILDING_HOUSE,
   canAfford,
   computeEarlyUnlockCashCost,
   computeEffectiveItemCost,
   computeFarmReplantWoodCost,
   computeLevelFromXp,
+  computeMapPopulation,
   computeMarketPrice,
   computeProducerYield,
   computeSellRefund,
   computeTrainingFoodCost,
+  countOwnedHouses,
+  countOwnedItemInstances,
   creditResource,
   debitResource,
+  getTownHallHouseLimit,
+  isPlayerOwnedItem,
   type ResourceBag
 } from "../economy/formulas.js";
 
@@ -226,6 +232,49 @@ function hasAnyBuilding(map: MapState, ids: Set<number>): boolean {
   return map.items.some((it) => ids.has(it[0]));
 }
 
+function validatePlacementLimits(
+  map: MapState,
+  def: GameItem,
+  ctx: CommandExecutionContext,
+  opts: { includeStorageForUnitsLimit: boolean; alreadyInQueue?: boolean }
+): string | null {
+  if (ctx.adminMode) return null;
+  const mapRace = map.race || "h";
+
+  if (def.type === "u" && def.population > 0 && isPlayerOwnedItem(def, mapRace)) {
+    const pop = computeMapPopulation(map, ctx.itemsById);
+    const projectedUsed = opts.alreadyInQueue ? pop.used : pop.used + def.population;
+    if (projectedUsed > pop.max) {
+      return "Population limit reached";
+    }
+  }
+
+  if (def.unitsLimit > 0) {
+    const currentCount = countOwnedItemInstances(map, def.id, {
+      includeStorage: opts.includeStorageForUnitsLimit
+    });
+    const exceeds = opts.alreadyInQueue
+      ? currentCount > def.unitsLimit
+      : currentCount >= def.unitsLimit;
+    if (exceeds) {
+      return `Unit limit (${def.unitsLimit}) reached for ${def.name}`;
+    }
+  }
+
+  if (
+    def.type === "b" &&
+    def.subcatFunctional === SUBCAT_BUILDING_HOUSE &&
+    isPlayerOwnedItem(def, mapRace)
+  ) {
+    const houseLimit = getTownHallHouseLimit(map, ctx.itemsById, ctx.globals);
+    if (houseLimit !== null && countOwnedHouses(map, ctx.itemsById) >= houseLimit) {
+      return `House limit (${houseLimit}) reached for current Town Hall`;
+    }
+  }
+
+  return null;
+}
+
 function toInt(v: unknown, fallback = 0): number {
   const n = Number(v);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
@@ -336,6 +385,10 @@ export function applyCommand(
           return { ok: false, error: `Level ${def.minLevel} required for ${def.name}`, events };
         }
       }
+      if (!isInternalRegen) {
+        const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: true });
+        if (limitErr) return { ok: false, error: limitErr, events };
+      }
 
       const cost = isInternalRegen
         ? 0
@@ -382,6 +435,8 @@ export function applyCommand(
       if (!def || def.costUnitCash <= 0) {
         return { ok: false, error: `Item ${itemId} cannot be bought with cash`, events };
       }
+      const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: true });
+      if (limitErr) return { ok: false, error: limitErr, events };
       if (!ctx.adminMode && !debitResource(bag, "c", def.costUnitCash)) {
         return { ok: false, error: "Insufficient cash", events };
       }
@@ -593,6 +648,11 @@ export function applyCommand(
       const key = String(itemId);
       const count = map.store[key] ?? 0;
       if (count <= 0) return { ok: false, error: `Item ${itemId} not in storage`, events };
+      const def = ctx.itemsById.get(itemId);
+      if (def) {
+        const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: false });
+        if (limitErr) return { ok: false, error: limitErr, events };
+      }
       if (count === 1) delete map.store[key];
       else map.store[key] = count - 1;
       map.items.push([itemId, tx, ty, orientation, ctx.nowSec, 0, [], {}]);
@@ -705,6 +765,9 @@ export function applyCommand(
         return { ok: false, error: `Level ${unitDef.minLevel} required to train ${unitDef.name}`, events };
       }
 
+      const limitErr = validatePlacementLimits(map, unitDef, ctx, { includeStorageForUnitsLimit: true });
+      if (limitErr) return { ok: false, error: limitErr, events };
+
       const cost = computeEffectiveItemCost(unitDef, {
         hasBlacksmith: hasAnyBuilding(map, BUILDING_BLACKSMITH_IDS),
         hasUniversity: hasAnyBuilding(map, BUILDING_UNIVERSITY_IDS)
@@ -743,13 +806,21 @@ export function applyCommand(
       if (idx < 0) return { ok: false, error: "Training building not found", events };
       const attrs = map.items[idx]![7];
       const queue = Array.isArray(attrs.queue) ? (attrs.queue as number[]) : [];
-      const unitId = queue.shift();
+      const unitId = queue[0];
       if (unitId === undefined) return { ok: false, error: "Queue empty", events };
+      const unitDef = ctx.itemsById.get(unitId);
+      if (unitDef) {
+        const limitErr = validatePlacementLimits(map, unitDef, ctx, {
+          includeStorageForUnitsLimit: false,
+          alreadyInQueue: true
+        });
+        if (limitErr) return { ok: false, error: limitErr, events };
+      }
+      queue.shift();
       attrs.queue = queue;
       attrs.queueStart = queue.length > 0 ? ctx.nowSec : 0;
 
       map.items.push([unitId, spawnTx, spawnTy, 4, ctx.nowSec, 0, [], {}]);
-      const unitDef = ctx.itemsById.get(unitId);
       if (unitDef) addXp(save, map, unitDef.xp, ctx, events);
       events.push({ type: "item_placed", itemId: unitId, tx: spawnTx, ty: spawnTy }, { type: "sfx", name: "FinalConstruc1Sound" });
       return { ok: true, events };
@@ -888,6 +959,11 @@ export function applyCommand(
       const ty = toInt(args[2]);
       const uIdx = map.warehousedUnits.indexOf(itemId);
       if (uIdx < 0) return { ok: false, error: "Unit not in warehouse", events };
+      const def = ctx.itemsById.get(itemId);
+      if (def) {
+        const limitErr = validatePlacementLimits(map, def, ctx, { includeStorageForUnitsLimit: false });
+        if (limitErr) return { ok: false, error: limitErr, events };
+      }
       map.warehousedUnits.splice(uIdx, 1);
       map.items.push([itemId, tx, ty, 4, ctx.nowSec, 0, [], {}]);
       events.push({ type: "item_placed", itemId, tx, ty });

@@ -3,6 +3,7 @@ import type { CostType, GameItem, GoalDef, LevelDef, Locale, MagicSpellDef, MapS
 import type { RendererMetrics } from "@sef/engine-render";
 import { loadAudioPreferences, type MusicTrackId } from "@sef/engine-audio";
 import {
+  computeMapPopulation,
   getActiveMap as getActiveMapFromSim,
   resolveActiveMapIndex,
   type StanceMode,
@@ -267,14 +268,7 @@ export function computeResourcesFromSave(
       biome: "terreno"
     };
   }
-  let popUsed = 0;
-  let popMax = 10 + (activeMap.increasedPopulation ?? 0);
-  for (const tuple of activeMap.items) {
-    const def = itemsById.get(tuple[0]);
-    if (!def) continue;
-    if (def.type === "u") popUsed += Math.max(0, def.population);
-    else if (def.population > 0) popMax += def.population;
-  }
+  const { used: popUsed, max: popMax } = computeMapPopulation(activeMap, itemsById);
   return {
     resources: {
       coins: activeMap.coins,

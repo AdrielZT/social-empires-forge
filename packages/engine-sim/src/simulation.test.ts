@@ -105,7 +105,7 @@ function makeSave(): SaveFile {
 describe("economy & PR #48 verified fixes", () => {
   it("computes training food cost (0 for peasants, ceil for others) and Blacksmith discount", () => {
     const peasant = makeItem({ id: 500, name: "Villager I", type: "u", cost: 50, costType: "f" });
-    const archer = makeItem({ id: 502, name: "Archer", type: "u", cost: 100, costType: "g", subcatFunctional: 72 });
+    const archer = makeItem({ id: 516, name: "Light Archer", type: "u", cost: 100, costType: "g", subcatFunctional: 80 });
     expect(computeTrainingFoodCost(peasant, 0.25)).toBe(0);
     expect(computeTrainingFoodCost(archer, 0.25)).toBe(25);
     expect(computeEffectiveItemCost(archer, { hasBlacksmith: true })).toBe(90);
