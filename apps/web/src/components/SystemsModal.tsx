@@ -16,7 +16,7 @@ export function SystemsModal(props: { controller: GameController | null }) {
   const goals = useGameStore((s) => s.goals);
   const itemsById = useGameStore((s) => s.itemsById);
   const collections = useGameStore((s) => s.collections);
-  const setPlacingItemId = useGameStore((s) => s.setPlacingItemId);
+  const setPlacingStoredItemId = useGameStore((s) => s.setPlacingStoredItemId);
 
   const [dartResult, setDartResult] = useState<string | null>(null);
 
@@ -216,8 +216,9 @@ export function SystemsModal(props: { controller: GameController | null }) {
                         <div className="mt-2 flex gap-1">
                           <button
                             type="button"
+                            data-testid="btn-place-stored-item"
                             onClick={() => {
-                              setPlacingItemId(def.id);
+                              setPlacingStoredItemId(def.id);
                               setActiveModal(null);
                             }}
                             className="flex-1 rounded bg-emerald-600 hover:bg-emerald-500 py-1 text-[11px] font-black cursor-pointer"

@@ -59,6 +59,7 @@ export function App() {
   const specialInteriorTarget = useGameStore((s) => s.specialInteriorTarget);
   const expandModalExpId = useGameStore((s) => s.expandModalExpId);
   const placingItemId = useGameStore((s) => s.placingItemId);
+  const placingStoredItemId = useGameStore((s) => s.placingStoredItemId);
   const movingEntityUid = useGameStore((s) => s.movingEntityUid);
   const castingMagicId = useGameStore((s) => s.castingMagicId);
   const battleStatus = useGameStore((s) => s.battleStatus);
@@ -78,6 +79,7 @@ export function App() {
   const setExpandModalExpId = useGameStore((s) => s.setExpandModalExpId);
   const setSystemsTab = useGameStore((s) => s.setSystemsTab);
   const setPlacingItemId = useGameStore((s) => s.setPlacingItemId);
+  const setPlacingStoredItemId = useGameStore((s) => s.setPlacingStoredItemId);
   const setMovingEntityUid = useGameStore((s) => s.setMovingEntityUid);
   const setCastingMagicId = useGameStore((s) => s.setCastingMagicId);
   const setSelection = useGameStore((s) => s.setSelection);
@@ -140,7 +142,9 @@ export function App() {
     void controllerRef.current?.audio.playSfx(SFX_NAMES.buttonClick, 0.75);
   };
 
-  const placingDef = placingItemId !== null ? itemsById.get(placingItemId) : null;
+  const activePlacingId = placingStoredItemId ?? placingItemId;
+  const placingDef = activePlacingId !== null ? itemsById.get(activePlacingId) : null;
+  const isPlacingStored = placingStoredItemId !== null;
   const activeGroupEntries = Object.entries(controlGroups)
     .map(([k, uids]) => [Number(k), uids] as const)
     .filter(([, uids]) => uids.length > 0)
@@ -397,9 +401,13 @@ export function App() {
         <div className="se-ornate-frame pointer-events-auto absolute left-1/2 top-20 z-25 -translate-x-1/2 flex items-center gap-3 rounded-xl px-4 py-1.5 text-xs font-black">
           <span>
             {placingDef
-              ? es
-                ? `Colocando: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
-                : `Placing: ${placingDef.name} (left-click place, right-click or Esc cancels)`
+              ? isPlacingStored
+                ? es
+                  ? `Colocando del almacén: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
+                  : `Placing from storage: ${placingDef.name} (left-click place, right-click or Esc cancels)`
+                : es
+                  ? `Colocando: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
+                  : `Placing: ${placingDef.name} (left-click place, right-click or Esc cancels)`
               : movingEntityUid !== null
                 ? es
                   ? "Modo Mover: haz clic en la nueva posición (Esc cancela)"
@@ -416,6 +424,7 @@ export function App() {
             type="button"
             onClick={() => {
               setPlacingItemId(null);
+              setPlacingStoredItemId(null);
               setMovingEntityUid(null);
               setCastingMagicId(null);
               setCursorTool("normal");
