@@ -10,6 +10,8 @@ import {
 } from "@sef/shared-types";
 import {
   applyCommand,
+  getActiveMap,
+  resolveActiveMapIndex,
   type CommandExecutionContext,
   type CommandSideEvent,
   type UnitBehaviorProfile
@@ -154,13 +156,13 @@ function lsWriteAll(records: Record<string, StoredEmpireRecord>): void {
   }
 }
 
-function toRecord(save: SaveFile): StoredEmpireRecord {
-  const map0 = save.maps[0];
+function toRecord(save: SaveFile, activeMapIndex?: number): StoredEmpireRecord {
+  const activeMap = getActiveMap(save, activeMapIndex);
   return {
     pid: String(save.playerInfo.pid),
     name: save.playerInfo.name,
-    level: map0?.level ?? 1,
-    coins: map0?.coins ?? 0,
+    level: activeMap?.level ?? 1,
+    coins: activeMap?.coins ?? 0,
     cash: save.playerInfo.cash ?? 0,
     updatedAt: Math.floor(Date.now() / 1000),
     save
@@ -219,8 +221,8 @@ async function idbGetEmpire(pid: string): Promise<SaveFile | null> {
   });
 }
 
-async function idbPutEmpire(save: SaveFile): Promise<void> {
-  const rec = toRecord(save);
+async function idbPutEmpire(save: SaveFile, activeMapIndex?: number): Promise<void> {
+  const rec = toRecord(save, activeMapIndex);
   const db = await openDb();
   if (!db) {
     const all = lsReadAll();
@@ -418,12 +420,15 @@ export const gameApi = {
     return (await idbGetAllEmpires()).map(toSummary);
   },
 
-  async createSave(name: string): Promise<SaveFile | null> {
+  async createSave(name: string, activeMapIndex?: number): Promise<SaveFile | null> {
     if (!IS_STATIC_MODE) {
       const res = await fetch("/api/saves", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name })
+        body: JSON.stringify({
+          name,
+          ...(activeMapIndex !== undefined ? { activeMapIndex } : {})
+        })
       });
       if (!res.ok) return null;
       return ((await res.json()) as { save: SaveFile }).save;
@@ -436,10 +441,16 @@ export const gameApi = {
     cloned.playerInfo.pid = pid;
     cloned.playerInfo.name = name.trim() || "Imperio Clásico";
     cloned.playerInfo.last_logged_in = now;
-    if (cloned.maps[0]) {
-      cloned.maps[0].timestamp = now;
+    for (const map of cloned.maps) {
+      map.timestamp = now;
     }
-    await idbPutEmpire(cloned);
+    if (activeMapIndex !== undefined) {
+      const resolvedIdx = resolveActiveMapIndex(cloned, activeMapIndex);
+      if (resolvedIdx >= 0) {
+        cloned.playerInfo.default_map = resolvedIdx;
+      }
+    }
+    await idbPutEmpire(cloned, activeMapIndex);
     return cloned;
   },
 
@@ -452,7 +463,7 @@ export const gameApi = {
     return idbGetEmpire(pid);
   },
 
-  async importSave(rawJsonText: string): Promise<SaveFile | null> {
+  async importSave(rawJsonText: string, activeMapIndex?: number): Promise<SaveFile | null> {
     if (!IS_STATIC_MODE) {
       const res = await fetch("/api/saves/import", {
         method: "POST",
@@ -467,7 +478,7 @@ export const gameApi = {
     if (!parsed.playerInfo.pid || parsed.playerInfo.pid === "0") {
       parsed.playerInfo.pid = `imp_${randomHex(6)}`;
     }
-    await idbPutEmpire(parsed);
+    await idbPutEmpire(parsed, activeMapIndex);
     return parsed;
   },
 
@@ -487,7 +498,8 @@ export const gameApi = {
     pid: string,
     packetId: string,
     commands: CommandPayload[],
-    adminMode = false
+    adminMode = false,
+    activeMapIndex?: number
   ): Promise<ExecuteCommandsResult | null> {
     if (!IS_STATIC_MODE) {
       const res = await fetch("/api/commands", {
@@ -499,6 +511,7 @@ export const gameApi = {
           tries: 1,
           timestamp: Math.floor(Date.now() / 1000),
           adminMode,
+          ...(activeMapIndex !== undefined ? { activeMapIndex } : {}),
           commands
         })
       });
@@ -516,13 +529,15 @@ export const gameApi = {
     const save = await idbGetEmpire(pid);
     if (!save) return null;
 
+    let currentMapIndex = activeMapIndex;
     const ctx: CommandExecutionContext = {
       itemsById: cachedItemsById,
       levels: cachedLevels,
       expansionPrices: cachedExpansionPrices,
       globals: cachedGlobals,
       nowSec,
-      adminMode
+      adminMode,
+      activeMapIndex: currentMapIndex
     };
 
     const allEvents: CommandSideEvent[] = [];
@@ -530,18 +545,24 @@ export const gameApi = {
     let firstError: string | undefined;
 
     for (const cmdPayload of commands) {
+      ctx.activeMapIndex = currentMapIndex;
       const res = applyCommand(save, cmdPayload, ctx);
       if (!res.ok) {
         firstError = res.error ?? `Command ${cmdPayload.cmd} failed`;
         break;
       }
       appliedCount += 1;
+      for (const ev of res.events) {
+        if (ev.type === "map_switched") {
+          currentMapIndex = ev.mapIndex;
+        }
+      }
       allEvents.push(...res.events);
     }
 
     if (appliedCount > 0) {
       save.playerInfo.last_logged_in = nowSec;
-      await idbPutEmpire(save);
+      await idbPutEmpire(save, currentMapIndex);
     }
 
     const response: CommandBatchResponse = {

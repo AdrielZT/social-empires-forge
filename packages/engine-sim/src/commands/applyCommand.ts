@@ -57,6 +57,7 @@ export interface CommandExecutionContext {
   globals: Readonly<Record<string, unknown>>;
   nowSec: number;
   adminMode?: boolean;
+  activeMapIndex?: number;
 }
 
 export interface CommandResult {
@@ -77,6 +78,7 @@ export type CommandSideEvent =
     }
   | { type: "item_placed"; itemId: number; tx: number; ty: number }
   | { type: "item_removed"; itemId: number; tx: number; ty: number }
+  | { type: "map_switched"; mapIndex: number }
   | { type: "sfx"; name: string };
 
 const NON_GRAVEYARD_UNIT_IDS = new Set([500, 501]); // Peasants
@@ -183,6 +185,36 @@ function getStringNumMap(obj: Record<string, unknown>, key: string): Record<stri
   return fresh;
 }
 
+export function resolveActiveMapIndex(save: SaveFile, activeMapIndex?: number): number {
+  if (!Array.isArray(save.maps) || save.maps.length === 0) return -1;
+  if (
+    activeMapIndex !== undefined &&
+    Number.isInteger(activeMapIndex) &&
+    activeMapIndex >= 0 &&
+    activeMapIndex < save.maps.length
+  ) {
+    return activeMapIndex;
+  }
+  const defaultIdx = Number(save.playerInfo?.default_map ?? 0);
+  if (Number.isInteger(defaultIdx) && defaultIdx >= 0 && defaultIdx < save.maps.length) {
+    return defaultIdx;
+  }
+  return 0;
+}
+
+export function getActiveMap(save: SaveFile, activeMapIndex?: number): MapState | undefined {
+  const idx = resolveActiveMapIndex(save, activeMapIndex);
+  return idx >= 0 ? save.maps[idx] : undefined;
+}
+
+export function getActiveMapName(save: SaveFile, activeMapIndex?: number): string {
+  const idx = resolveActiveMapIndex(save, activeMapIndex);
+  const mapName = idx >= 0 ? save.playerInfo?.map_names?.[idx] : undefined;
+  const trimmed = typeof mapName === "string" ? mapName.trim() : "";
+  if (trimmed) return trimmed;
+  return save.playerInfo?.name || "My Empire";
+}
+
 /**
  * Pure deterministic command processor implementing the Social Empires 1.4.07
  * command protocol (`op.py` + PR #48 & PR #40 verified fixes).
@@ -191,9 +223,23 @@ function getStringNumMap(obj: Record<string, unknown>, key: string): Record<stri
 export function applyCommand(
   save: SaveFile,
   payload: CommandPayload,
-  ctx: CommandExecutionContext
+  ctx: CommandExecutionContext,
+  activeMapIndex?: number
 ): CommandResult {
-  const map = save.maps[save.playerInfo.default_map ?? 0] ?? save.maps[0];
+  if (!Array.isArray(save.maps) || save.maps.length === 0) {
+    return { ok: false, error: "No active map in save", events: [] };
+  }
+  const explicitMapIndex = activeMapIndex ?? ctx.activeMapIndex;
+  let mapIndex: number;
+  if (explicitMapIndex !== undefined) {
+    if (!Number.isInteger(explicitMapIndex) || explicitMapIndex < 0 || explicitMapIndex >= save.maps.length) {
+      return { ok: false, error: `Invalid active map index ${explicitMapIndex}`, events: [] };
+    }
+    mapIndex = explicitMapIndex;
+  } else {
+    mapIndex = resolveActiveMapIndex(save);
+  }
+  const map = mapIndex >= 0 ? save.maps[mapIndex] : undefined;
   if (!map) return { ok: false, error: "No active map in save", events: [] };
 
   const events: CommandSideEvent[] = [];
@@ -774,10 +820,49 @@ export function applyCommand(
 
     case "name_map": {
       const name = String(args[0] ?? "").trim();
-      if (name) {
-        save.playerInfo.name = name;
-        save.playerInfo.map_names[0] = name;
+      let targetMapIndex = mapIndex;
+      if (args[1] !== undefined && args[1] !== null && args[1] !== "") {
+        const raw = args[1];
+        const parsedIdx =
+          typeof raw === "boolean" || (typeof raw === "string" && raw.trim() === "") ? NaN : Number(raw);
+        if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= save.maps.length) {
+          return { ok: false, error: `Invalid map index ${String(raw)}`, events };
+        }
+        targetMapIndex = parsedIdx;
       }
+      if (name) {
+        if (!Array.isArray(save.playerInfo.map_names)) {
+          save.playerInfo.map_names = [];
+        }
+        for (let fillIdx = 0; fillIdx < targetMapIndex; fillIdx++) {
+          if (typeof save.playerInfo.map_names[fillIdx] !== "string") {
+            save.playerInfo.map_names[fillIdx] =
+              fillIdx === 0 ? (save.playerInfo.name || "My Empire") : `My Empire ${fillIdx}`;
+          }
+        }
+        save.playerInfo.map_names[targetMapIndex] = name;
+        if (targetMapIndex === 0) {
+          save.playerInfo.name = name;
+        }
+      }
+      return { ok: true, events };
+    }
+
+    case "switch_map": {
+      const rawIdx = args[0];
+      const targetMapIndex =
+        rawIdx === undefined ||
+        rawIdx === null ||
+        rawIdx === "" ||
+        typeof rawIdx === "boolean" ||
+        (typeof rawIdx === "string" && rawIdx.trim() === "")
+          ? NaN
+          : Number(rawIdx);
+      if (!Number.isInteger(targetMapIndex) || targetMapIndex < 0 || targetMapIndex >= save.maps.length) {
+        return { ok: false, error: `Invalid map index ${String(rawIdx)}`, events };
+      }
+      save.playerInfo.default_map = targetMapIndex;
+      events.push({ type: "map_switched", mapIndex: targetMapIndex });
       return { ok: true, events };
     }
 
