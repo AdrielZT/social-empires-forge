@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { computeMarketPrice } from "@sef/engine-sim";
 import type { GameController } from "../engine/GameController.js";
-import { useGameStore } from "../store/gameStore.js";
+import { getActiveMap, useGameStore } from "../store/gameStore.js";
 import { ClassicModalFrame } from "./ClassicFrame.js";
 import { ItemThumb } from "./ItemThumb.js";
 import { HudIcon, ResourceIcon } from "./GameIcons.js";
@@ -12,6 +12,7 @@ export function SystemsModal(props: { controller: GameController | null }) {
   const setTab = useGameStore((s) => s.setSystemsTab);
   const setActiveModal = useGameStore((s) => s.setActiveModal);
   const activeSave = useGameStore((s) => s.activeSave);
+  const activeMapIndex = useGameStore((s) => s.activeMapIndex);
   const goals = useGameStore((s) => s.goals);
   const itemsById = useGameStore((s) => s.itemsById);
   const collections = useGameStore((s) => s.collections);
@@ -19,7 +20,7 @@ export function SystemsModal(props: { controller: GameController | null }) {
 
   const [dartResult, setDartResult] = useState<string | null>(null);
 
-  const map0 = activeSave?.maps[0];
+  const activeMap = getActiveMap(activeSave, activeMapIndex);
   const priv = activeSave?.privateState ?? {};
   const rewardedMissions = Array.isArray(priv.rewardedMissions) ? (priv.rewardedMissions as number[]) : [];
   const deadHeroes = (priv.deadHeroes && typeof priv.deadHeroes === "object" ? priv.deadHeroes : {}) as Record<string, number>;
@@ -58,7 +59,7 @@ export function SystemsModal(props: { controller: GameController | null }) {
     }
   };
 
-  const storedEntries = Object.entries(map0?.store ?? {}).filter(([, c]) => c > 0);
+  const storedEntries = Object.entries(activeMap?.store ?? {}).filter(([, c]) => c > 0);
   const collectionCount = Object.keys(collections).length;
 
   return (
@@ -140,7 +141,7 @@ export function SystemsModal(props: { controller: GameController | null }) {
                     ["f", locale === "es" ? "Comida" : "Food"]
                   ] as const
                 ).map(([res, name]) => {
-                  const steps = map0?.resourcesTraded[res] ?? 0;
+                  const steps = activeMap?.resourcesTraded[res] ?? 0;
                   const buyP = computeMarketPrice(res, steps, "buy");
                   const sellP = computeMarketPrice(res, steps, "sell");
                   return (

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { assetsBaseUrl } from "../api/paths.js";
-import { useGameStore } from "../store/gameStore.js";
+import { getActiveMap, useGameStore } from "../store/gameStore.js";
 import { CornerRivets } from "./ClassicFrame.js";
 import { ItemThumb } from "./ItemThumb.js";
 import { ResourceIcon } from "./GameIcons.js";
@@ -17,9 +17,10 @@ export function LevelUpModal(props: { onOpenShop: () => void }) {
   const dismissLevelUp = useGameStore((s) => s.dismissLevelUp);
   const items = useGameStore((s) => s.items);
   const activeSave = useGameStore((s) => s.activeSave);
+  const activeMapIndex = useGameStore((s) => s.activeMapIndex);
 
   const current = levelUpQueue[0] ?? null;
-  const race = activeSave?.maps[0]?.race ?? "h";
+  const race = getActiveMap(activeSave, activeMapIndex)?.race ?? "h";
 
   const unlockedItems = useMemo(() => {
     if (!current) return [];
