@@ -13,19 +13,20 @@ export function PopupExpandModal(props: {
   onClose: () => void;
 }) {
   const locale = useGameStore((s) => s.locale);
+  const adminMode = useGameStore((s) => s.adminMode);
   const resources = useGameStore((s) => s.resources);
   const expansions = useGameStore((s) => s.expansions);
   const expansionPrices = useGameStore((s) => s.expansionPrices);
   const es = locale === "es";
 
   const ownedPlayableCount = PLAYABLE_EXPANSION_IDS.filter((id) => expansions.includes(id)).length;
-  const tierIdx = Math.max(0, expansions.length - 1);
+  const tierIdx = Math.max(0, ownedPlayableCount - 1);
   const priceEntry = expansionPrices[Math.min(tierIdx, Math.max(0, expansionPrices.length - 1))];
   const goldCost = Number(priceEntry?.coins ?? 5000);
   const cashCost = Number(priceEntry?.cash ?? 10);
   const purchasable = isPurchasableExpansion(props.expId, expansions);
-  const canAffordGold = purchasable && resources.coins >= goldCost;
-  const canAffordCash = purchasable && resources.cash >= cashCost;
+  const canAffordGold = purchasable && (adminMode || resources.coins >= goldCost);
+  const canAffordCash = purchasable && (adminMode || resources.cash >= cashCost);
 
   return (
     <ClassicModalFrame
