@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ClassicModalFrame } from "./ClassicFrame.js";
 import { ItemThumb } from "./ItemThumb.js";
 import { ResourceIcon } from "./GameIcons.js";
-import { useGameStore } from "../store/gameStore.js";
+import { getActiveMap, useGameStore } from "../store/gameStore.js";
 
 interface CollectionEntry {
   category_id: number;
@@ -31,6 +31,7 @@ export function CollectionsModal(props: {
   const adminMode = useGameStore((s) => s.adminMode);
   const itemsById = useGameStore((s) => s.itemsById);
   const activeSave = useGameStore((s) => s.activeSave);
+  const activeMapIndex = useGameStore((s) => s.activeMapIndex);
   const rawCollections = useGameStore((s) => s.collections);
   const locEs = useGameStore((s) => s.localizationEs);
   const locEn = useGameStore((s) => s.localizationEn);
@@ -52,9 +53,9 @@ export function CollectionsModal(props: {
 
   const ownedOrUnlockedUnits = useMemo(() => {
     const set = new Set<number>();
-    const map0 = activeSave?.maps[0];
-    if (map0) {
-      for (const t of map0.items) {
+    const activeMap = getActiveMap(activeSave, activeMapIndex);
+    if (activeMap) {
+      for (const t of activeMap.items) {
         set.add(Number(t[0]));
       }
     }
@@ -63,7 +64,7 @@ export function CollectionsModal(props: {
       for (const id of ps.collectedUnits) set.add(Number(id));
     }
     return set;
-  }, [activeSave]);
+  }, [activeSave, activeMapIndex]);
 
   const claimedSet = useMemo(() => {
     const ps = (activeSave?.privateState ?? {}) as Record<string, unknown>;

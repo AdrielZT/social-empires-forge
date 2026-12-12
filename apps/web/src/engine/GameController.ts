@@ -46,6 +46,7 @@ import { AudioManager, SFX_NAMES, resolveContextualMusicTrack, type MusicTrackId
 import { gameApi } from "../api/gameApi.js";
 import { assetsBaseUrl, audioBaseUrl } from "../api/paths.js";
 import {
+  getActiveMap,
   useGameStore,
   type LevelUpNotice,
   type SelectedEntitySummary
@@ -161,7 +162,6 @@ export class GameController {
   private lastGroupRecallAt = 0;
   private idleVillagerCycleIdx = 0;
   private lastCursor = "";
-  private activeMapIndex = 0;
   private lastVillageCombatAt = 0;
   private readonly keyHandler: (e: KeyboardEvent) => void;
 
@@ -199,11 +199,12 @@ export class GameController {
   }
 
   private findSaveTuple(itemId: number, tx: number, ty: number): RawMapItemTuple | null {
-    const map0 = useGameStore.getState().activeSave?.maps[0];
-    if (!map0) return null;
+    const store = useGameStore.getState();
+    const activeMap = getActiveMap(store.activeSave, store.activeMapIndex);
+    if (!activeMap) return null;
     const rtx = Math.round(tx);
     const rty = Math.round(ty);
-    for (const tuple of map0.items) {
+    for (const tuple of activeMap.items) {
       if (tuple[0] === itemId && tuple[1] === rtx && tuple[2] === rty) {
         return tuple;
       }
@@ -245,7 +246,7 @@ export class GameController {
       }
       this.lastVillageCombatAt = 0;
     }
-    const activeMap = store.activeSave?.maps[this.activeMapIndex] ?? store.activeSave?.maps[0];
+    const activeMap = getActiveMap(store.activeSave, store.activeMapIndex);
     const desired = resolveContextualMusicTrack({
       mode: "village",
       biome: store.activeBiome,
@@ -256,11 +257,11 @@ export class GameController {
     }
   }
 
-  loadPersistentVillage(save: SaveFile, activeMapIndex = 0): void {
+  loadPersistentVillage(save: SaveFile, activeMapIndex?: number): void {
     const store = useGameStore.getState();
-    this.activeMapIndex = activeMapIndex;
     this.lastVillageCombatAt = 0;
-    store.setActiveSave(save);
+    store.setActiveSave(save, activeMapIndex);
+    const resolvedMapIndex = useGameStore.getState().activeMapIndex;
     store.setPlayMode("village");
     store.setVisitingNeighbor(null);
     store.setBattleStatus(null);
@@ -273,7 +274,7 @@ export class GameController {
     this.battle = new BattleEngine(this.grid, store.itemsById, store.behaviorsById);
     this.collectedCooldownUntil.clear();
 
-    const activeMap = save.maps[activeMapIndex] ?? save.maps[0];
+    const activeMap = getActiveMap(save, resolvedMapIndex);
     const ownedExps = new Set(useGameStore.getState().expansions);
     const preloadNames = new Set<string>();
     if (activeMap) {
@@ -636,7 +637,7 @@ export class GameController {
    * Launches any of the 36 Campaign Quests, Arthur maps, or PvP rival maps
    * by deploying the player's living army onto the target battlefield.
    */
-  async startBattleMap(mapKey: string, mode: "quest" | "pvp", title: string, activeMapIndex = 0): Promise<void> {
+  async startBattleMap(mapKey: string, mode: "quest" | "pvp", title: string, activeMapIndex?: number): Promise<void> {
     const store = useGameStore.getState();
     const save = store.activeSave;
     if (!save) return;
@@ -647,7 +648,7 @@ export class GameController {
     } else {
       enemySave = await gameApi.fetchMap(mapKey);
     }
-    const enemyMap = enemySave?.maps[activeMapIndex] ?? enemySave?.maps[0];
+    const enemyMap = getActiveMap(enemySave, activeMapIndex);
     if (!enemySave || !enemyMap) {
       this.notify(store.locale === "es" ? "No se pudo cargar el mapa" : "Failed to load battle map");
       return;
@@ -711,7 +712,7 @@ export class GameController {
     const deployBaseTx = Math.max(8, Math.min(84, campTx + 6));
     const deployBaseTy = Math.max(8, Math.min(84, campTy + 4));
 
-    const playerMap = save.maps[activeMapIndex] ?? save.maps[0];
+    const playerMap = getActiveMap(save, store.activeMapIndex);
     const armyIds: number[] = [];
     if (playerMap) {
       for (const tuple of playerMap.items) {
@@ -785,7 +786,7 @@ export class GameController {
     );
   }
 
-  startSurvivalArena(mapId: number, activeMapIndex = 0): void {
+  startSurvivalArena(mapId: number, activeMapIndex?: number): void {
     const store = useGameStore.getState();
     const save = store.activeSave;
     const arena = SURVIVAL_BIOMES.find((b) => b.id === mapId) ?? SURVIVAL_BIOMES[0]!;
@@ -806,7 +807,7 @@ export class GameController {
     this.survivalWaveTimer = 0;
 
     // Deploy player's best units at center of arena
-    const playerMap = save.maps[activeMapIndex] ?? save.maps[0];
+    const playerMap = getActiveMap(save, activeMapIndex ?? store.activeMapIndex);
     const armyIds: number[] = [];
     for (const tuple of playerMap?.items ?? []) {
       const def = store.itemsById.get(tuple[0]);
@@ -887,7 +888,7 @@ export class GameController {
     }
     const latest = useGameStore.getState().activeSave;
     if (latest) {
-      this.loadPersistentVillage(latest, this.activeMapIndex);
+      this.loadPersistentVillage(latest, useGameStore.getState().activeMapIndex);
       this.audio.playMusic(useGameStore.getState().activeMusic, 600);
     }
   }
@@ -900,7 +901,7 @@ export class GameController {
       mapKey: string;
       isKing: boolean;
     },
-    activeMapIndex = 0
+    activeMapIndex?: number
   ): Promise<void> {
     const store = useGameStore.getState();
     let targetSave: SaveFile | null = null;
@@ -910,7 +911,7 @@ export class GameController {
     } else {
       targetSave = await gameApi.fetchMap(neighbor.mapKey);
     }
-    const targetMap = targetSave?.maps[activeMapIndex] ?? targetSave?.maps[0];
+    const targetMap = getActiveMap(targetSave, activeMapIndex);
     if (!targetSave || !targetMap) {
       this.notify(store.locale === "es" ? "No se pudo cargar el imperio vecino" : "Failed to load neighbor empire");
       return;
@@ -979,7 +980,7 @@ export class GameController {
   returnFromVisit(): void {
     const latest = useGameStore.getState().activeSave;
     if (latest) {
-      this.loadPersistentVillage(latest, this.activeMapIndex);
+      this.loadPersistentVillage(latest, useGameStore.getState().activeMapIndex);
       this.audio.playMusic(useGameStore.getState().activeMusic, 600);
     }
   }
@@ -991,11 +992,26 @@ export class GameController {
 
     const packetId = `pkt_${Date.now()}_${this.packetSeq++}`;
     try {
-      const body = await gameApi.executeCommands(save.playerInfo.pid, packetId, commands, store.adminMode);
+      const body = await gameApi.executeCommands(
+        save.playerInfo.pid,
+        packetId,
+        commands,
+        store.adminMode,
+        store.activeMapIndex
+      );
       if (!body) return false;
 
+      let nextMapIndex = store.activeMapIndex;
+      for (const ev of body.events ?? []) {
+        if (ev.type === "map_switched") {
+          nextMapIndex = ev.mapIndex;
+        }
+      }
+
       if (body.save) {
-        store.setActiveSave(body.save);
+        store.setActiveSave(body.save, nextMapIndex);
+      } else if (nextMapIndex !== store.activeMapIndex) {
+        store.setActiveMapIndex(nextMapIndex);
       }
 
       const levelUps: LevelUpNotice[] = [];
@@ -1196,10 +1212,11 @@ export class GameController {
     const store = useGameStore.getState();
     const spawn = this.findFreeTileNear(nestTx, nestTy, 5);
     const cmd = kind === "dragon" ? "next_dragon" : "next_monster";
-    const prevCount = store.activeSave?.maps[0]?.items.length ?? 0;
+    const prevCount = getActiveMap(store.activeSave, store.activeMapIndex)?.items.length ?? 0;
     const ok = await this.sendCommands([{ cmd, args: [spawn.tx, spawn.ty] }]);
     if (ok && this.battle && store.playMode === "village") {
-      const updated = useGameStore.getState().activeSave?.maps[0];
+      const latestStore = useGameStore.getState();
+      const updated = getActiveMap(latestStore.activeSave, latestStore.activeMapIndex);
       if (updated && updated.items.length > prevCount) {
         const newest = updated.items[updated.items.length - 1]!;
         const spawned = this.battle.spawnFromItem(newest[0], newest[1], newest[2], "player", 4);
@@ -1882,9 +1899,10 @@ export class GameController {
 
   private checkRegeneratingNodes(): void {
     const store = useGameStore.getState();
-    if (store.playMode !== "village" || !this.battle || !store.activeSave?.maps[0]) return;
+    const activeMap = getActiveMap(store.activeSave, store.activeMapIndex);
+    if (store.playMode !== "village" || !this.battle || !activeMap) return;
     const nowSec = Math.floor(Date.now() / 1000);
-    for (const tuple of store.activeSave.maps[0].items) {
+    for (const tuple of activeMap.items) {
       const [itemId, tx, ty, , ts] = tuple;
       if ((itemId === ID_BUILDING_REGEN_GOLD || itemId === ID_BUILDING_REGEN_STONE) && nowSec - ts >= REGEN_ORE_DURATION_SEC) {
         void this.sendCommands([{ cmd: "finish_regen", args: [tx, ty, itemId] }]).then((ok) => {

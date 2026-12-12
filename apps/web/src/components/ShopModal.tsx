@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { computeEarlyUnlockCashCost } from "@sef/engine-sim";
 import type { GameItem } from "@sef/shared-types";
-import { useGameStore } from "../store/gameStore.js";
+import { getActiveMap, useGameStore } from "../store/gameStore.js";
 import { CornerRivets } from "./ClassicFrame.js";
 import { ItemThumb } from "./ItemThumb.js";
 import { HudIcon, ResourceIcon } from "./GameIcons.js";
@@ -51,6 +51,7 @@ export function ShopModal(props: {
   const items = useGameStore((s) => s.items);
   const resources = useGameStore((s) => s.resources);
   const activeSave = useGameStore((s) => s.activeSave);
+  const activeMapIndex = useGameStore((s) => s.activeMapIndex);
   const adminMode = useGameStore((s) => s.adminMode);
   const setAdminMode = useGameStore((s) => s.setAdminMode);
   const setActiveModal = useGameStore((s) => s.setActiveModal);
@@ -64,7 +65,7 @@ export function ShopModal(props: {
   const [hoveredItem, setHoveredItem] = useState<GameItem | null>(null);
 
   const playerLevel = resources.level;
-  const playerRace = activeSave?.maps[0]?.race ?? "h";
+  const playerRace = getActiveMap(activeSave, activeMapIndex)?.race ?? "h";
   const unlockedEarlySet = useMemo(() => {
     const raw = activeSave?.privateState?.unlockedEarlyBuildings;
     return new Set(Array.isArray(raw) ? raw.map(Number) : []);

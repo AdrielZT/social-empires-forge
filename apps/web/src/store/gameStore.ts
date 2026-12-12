@@ -1,8 +1,13 @@
 import { create } from "zustand";
-import type { CostType, GameItem, GoalDef, LevelDef, Locale, MagicSpellDef, SaveFile, TerrainSkin } from "@sef/shared-types";
+import type { CostType, GameItem, GoalDef, LevelDef, Locale, MagicSpellDef, MapState, SaveFile, TerrainSkin } from "@sef/shared-types";
 import type { RendererMetrics } from "@sef/engine-render";
 import { loadAudioPreferences, type MusicTrackId } from "@sef/engine-audio";
-import type { StanceMode, UnitBehaviorProfile } from "@sef/engine-sim";
+import {
+  getActiveMap as getActiveMapFromSim,
+  resolveActiveMapIndex,
+  type StanceMode,
+  type UnitBehaviorProfile
+} from "@sef/engine-sim";
 import { gameApi, type ExpansionPriceEntry } from "../api/gameApi.js";
 
 export type PlayMode = "village" | "quest" | "survival" | "pvp" | "visit";
@@ -164,6 +169,7 @@ interface GameStoreState {
 
   // Active persistent empire & mode
   activeSave: SaveFile | null;
+  activeMapIndex: number;
   playMode: PlayMode;
   adminMode: boolean;
   cursorTool: CursorTool;
@@ -224,7 +230,8 @@ interface GameStoreState {
   setMetrics: (metrics: RendererMetrics) => void;
   setSelection: (uids: number[], summary: SelectedEntitySummary | null) => void;
   setBattleStatus: (status: BattleStatus | null) => void;
-  setActiveSave: (save: SaveFile) => void;
+  setActiveSave: (save: SaveFile, activeMapIndex?: number) => void;
+  setActiveMapIndex: (activeMapIndex: number) => void;
   setPlayMode: (mode: PlayMode) => void;
   refreshSavedEmpires: () => Promise<void>;
   bootstrapCatalogs: () => Promise<SaveFile | null>;
@@ -241,12 +248,21 @@ const SKIN_INDEX_TO_BIOME: TerrainSkin[] = [
   "islandbigboss3"
 ];
 
+export function getActiveMap(
+  save: SaveFile | null | undefined,
+  activeMapIndex?: number
+): MapState | undefined {
+  if (!save) return undefined;
+  return getActiveMapFromSim(save, activeMapIndex);
+}
+
 export function computeResourcesFromSave(
   save: SaveFile,
-  itemsById: ReadonlyMap<number, GameItem>
+  itemsById: ReadonlyMap<number, GameItem>,
+  activeMapIndex?: number
 ): { resources: VillageResources; expansions: number[]; biome: TerrainSkin } {
-  const map0 = save.maps[0];
-  if (!map0) {
+  const activeMap = getActiveMap(save, activeMapIndex);
+  if (!activeMap) {
     return {
       resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 0, mana: 0, level: 1, xp: 0, population: 0, maxPopulation: 10 },
       expansions: [13],
@@ -254,8 +270,8 @@ export function computeResourcesFromSave(
     };
   }
   let popUsed = 0;
-  let popMax = 10 + (map0.increasedPopulation ?? 0);
-  for (const tuple of map0.items) {
+  let popMax = 10 + (activeMap.increasedPopulation ?? 0);
+  for (const tuple of activeMap.items) {
     const def = itemsById.get(tuple[0]);
     if (!def) continue;
     if (def.type === "u") popUsed += Math.max(0, def.population);
@@ -263,19 +279,19 @@ export function computeResourcesFromSave(
   }
   return {
     resources: {
-      coins: map0.coins,
-      wood: map0.wood,
-      stone: map0.stone,
-      food: map0.food,
+      coins: activeMap.coins,
+      wood: activeMap.wood,
+      stone: activeMap.stone,
+      food: activeMap.food,
       cash: save.playerInfo.cash ?? 0,
       mana: Number(save.privateState.mana ?? 25),
-      level: map0.level,
-      xp: map0.xp,
+      level: activeMap.level,
+      xp: activeMap.xp,
       population: popUsed,
       maxPopulation: popMax
     },
-    expansions: map0.expansions.length > 0 ? map0.expansions : [13],
-    biome: SKIN_INDEX_TO_BIOME[map0.skin] ?? "terreno"
+    expansions: activeMap.expansions.length > 0 ? activeMap.expansions : [13],
+    biome: SKIN_INDEX_TO_BIOME[activeMap.skin] ?? "terreno"
   };
 }
 
@@ -300,6 +316,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   savedEmpires: [],
 
   activeSave: null,
+  activeMapIndex: 0,
   playMode: "village",
   adminMode: readInitialAdminMode(),
   cursorTool: "normal",
@@ -411,10 +428,43 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setBattleStatus: (battleStatus) => set({ battleStatus }),
   setPlayMode: (playMode) => set({ playMode }),
 
-  setActiveSave: (save) => {
-    const computed = computeResourcesFromSave(save, get().itemsById);
+  setActiveSave: (save, activeMapIndex) => {
+    const prevSave = get().activeSave;
+    let candidateIdx: number | undefined;
+    if (activeMapIndex !== undefined) {
+      candidateIdx = activeMapIndex;
+    } else if (prevSave && prevSave.playerInfo.pid === save.playerInfo.pid) {
+      const prevDefault = Number(prevSave.playerInfo?.default_map ?? 0);
+      const nextDefault = Number(save.playerInfo?.default_map ?? 0);
+      candidateIdx = nextDefault !== prevDefault ? undefined : get().activeMapIndex;
+    } else {
+      candidateIdx = undefined;
+    }
+    const resolved = resolveActiveMapIndex(save, candidateIdx);
+    const safeIdx = resolved >= 0 ? resolved : 0;
+    const computed = computeResourcesFromSave(save, get().itemsById, safeIdx);
     set({
       activeSave: save,
+      activeMapIndex: safeIdx,
+      resources: computed.resources,
+      expansions: computed.expansions,
+      activeBiome: computed.biome
+    });
+  },
+
+  setActiveMapIndex: (activeMapIndex) => {
+    const save = get().activeSave;
+    if (!save) {
+      set({
+        activeMapIndex: Number.isInteger(activeMapIndex) && activeMapIndex >= 0 ? activeMapIndex : 0
+      });
+      return;
+    }
+    const resolved = resolveActiveMapIndex(save, activeMapIndex);
+    const safeIdx = resolved >= 0 ? resolved : 0;
+    const computed = computeResourcesFromSave(save, get().itemsById, safeIdx);
+    set({
+      activeMapIndex: safeIdx,
       resources: computed.resources,
       expansions: computed.expansions,
       activeBiome: computed.biome
