@@ -144,6 +144,7 @@ describe("economy & PR #48 verified fixes", () => {
     expect(save.maps[0]!.store["1"]).toBe(1);
 
     // resurrect_hero with "0" string must spend GOLD, NOT consume the potion!
+    save.privateState.deadHeroes = { "533": 1 };
     const r2 = applyCommand(save, { cmd: "resurrect_hero", args: [533, 50, 50, "0", 500] }, ctx);
     expect(r2.ok).toBe(true);
     expect(save.privateState.potion).toBe(1);

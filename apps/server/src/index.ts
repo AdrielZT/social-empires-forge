@@ -9,6 +9,8 @@ import {
   SaveFileSchema,
   type CommandBatchResponse,
   type GameItem,
+  type GoalDef,
+  type MagicSpellDef,
   type SaveFile
 } from "@sef/shared-types";
 import { applyCommand, type CommandExecutionContext, type CommandSideEvent, type LevelTableEntry } from "@sef/engine-sim";
@@ -100,6 +102,12 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
   const itemsList = readJsonSafe<GameItem[]>(path.join(gameDataDir, "items.json")) ?? [];
   const itemsById = new Map<number, GameItem>();
   for (const it of itemsList) itemsById.set(it.id, it);
+  const magicsList = readJsonSafe<MagicSpellDef[]>(path.join(gameDataDir, "magics.json")) ?? [];
+  const magicsById = new Map<number, MagicSpellDef>();
+  for (const m of magicsList) magicsById.set(m.id, m);
+  const goalsList = readJsonSafe<GoalDef[]>(path.join(gameDataDir, "goals.json")) ?? [];
+  const goalsById = new Map<number, GoalDef>();
+  for (const g of goalsList) goalsById.set(g.id, g);
   const levels = readJsonSafe<LevelTableEntry[]>(
     path.join(gameDataDir, "levels.json")
   ) ?? [];
@@ -370,7 +378,9 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
       globals,
       nowSec,
       adminMode: batch.adminMode,
-      activeMapIndex: currentMapIndex
+      activeMapIndex: currentMapIndex,
+      ...(magicsById.size > 0 ? { magicsById } : {}),
+      ...(goalsById.size > 0 ? { goalsById } : {})
     };
 
     const allEvents: CommandSideEvent[] = [];

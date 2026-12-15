@@ -149,6 +149,8 @@ export function createGameApi(options?: CreateGameApiOptions) {
 
   // Cached static tables for in-browser deterministic command execution
   let cachedItemsById: Map<number, GameItem> = new Map();
+  let cachedMagicsById: Map<number, MagicSpellDef> = new Map();
+  let cachedGoalsById: Map<number, GoalDef> = new Map();
   let cachedLevels: LevelDef[] = [];
   let cachedExpansionPrices: { coins?: number | string; cash?: number | string; level?: number | string }[] = [];
   let cachedGlobals: Record<string, unknown> = {};
@@ -612,6 +614,8 @@ export function createGameApi(options?: CreateGameApiOptions) {
       const items = (await itemsRes.json()) as GameItem[];
 
       cachedItemsById = new Map(items.map((it) => [it.id, it]));
+      cachedMagicsById = new Map(magics.map((m) => [m.id, m]));
+      cachedGoalsById = new Map(goals.map((g) => [g.id, g]));
       cachedLevels = levels;
       cachedExpansionPrices = expansionPrices;
       cachedGlobals = globals;
@@ -775,7 +779,9 @@ export function createGameApi(options?: CreateGameApiOptions) {
           globals: cachedGlobals,
           nowSec: execSec,
           adminMode: batch.adminMode,
-          activeMapIndex: currentMapIndex
+          activeMapIndex: currentMapIndex,
+          ...(cachedMagicsById.size > 0 ? { magicsById: cachedMagicsById } : {}),
+          ...(cachedGoalsById.size > 0 ? { goalsById: cachedGoalsById } : {})
         };
 
         const allEvents: CommandSideEvent[] = [];

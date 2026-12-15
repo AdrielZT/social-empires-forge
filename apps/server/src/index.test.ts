@@ -124,8 +124,25 @@ describe("sef-server Phase 2 & 3 Authoritative API", () => {
     });
     expect(adminBuy.json().result).toBe("ok");
 
-    // 3. Awarding +180 XP crosses L3 (60), L4 (100), L5 (200 -> +1 Cash!)
+    // 3. Unknown goal 999 is rejected; real goal 165 (reward 306) ignores forged args and crosses L3..L5 (+1 Cash)
     const prevCash = adminBuy.json().save.playerInfo.cash as number;
+    const prevCoins = adminBuy.json().save.maps[0].coins as number;
+    const prevXp = adminBuy.json().save.maps[0].xp as number;
+
+    const badGoalRes = await app.inject({
+      method: "POST",
+      url: "/api/commands",
+      payload: {
+        pid,
+        packetId: "pkt-unknown-goal",
+        tries: 1,
+        timestamp: 2002,
+        adminMode: false,
+        commands: [{ cmd: "reward_goal", args: [999, 500, 180] }]
+      }
+    });
+    expect(badGoalRes.json().result).toBe("desync");
+
     const lvlRes = await app.inject({
       method: "POST",
       url: "/api/commands",
@@ -135,11 +152,13 @@ describe("sef-server Phase 2 & 3 Authoritative API", () => {
         tries: 1,
         timestamp: 2002,
         adminMode: false,
-        commands: [{ cmd: "reward_goal", args: [999, 500, 180] }]
+        commands: [{ cmd: "reward_goal", args: [165, 999999, 999999] }]
       }
     });
     const lvlBody = lvlRes.json();
     expect(lvlBody.result).toBe("ok");
+    expect(lvlBody.save.maps[0].coins).toBe(prevCoins + 306);
+    expect(lvlBody.save.maps[0].xp).toBe(prevXp + 306);
     expect(lvlBody.save.maps[0].level).toBe(5);
     expect(lvlBody.save.playerInfo.cash).toBe(prevCash + 1);
     const lvlEvents = (lvlBody.events as { type: string; level?: number }[]).filter((e) => e.type === "level_up");

@@ -292,15 +292,59 @@ export interface MarketConfig {
   sellPercentage: number;
   maxIncrements: number;
   maxDecrements: number;
+  periodHours?: number;
 }
 
-export const DEFAULT_MARKET_CONFIG: MarketConfig = {
+export const DEFAULT_MARKET_CONFIG: Required<MarketConfig> = {
   baseCosts: { w: 100, s: 150, f: 100 },
   increment: 0.02,
   sellPercentage: 0.75,
   maxIncrements: 200,
-  maxDecrements: 25
+  maxDecrements: 25,
+  periodHours: 20
 };
+
+export function resolveMarketConfig(globals?: Readonly<Record<string, unknown>>): Required<MarketConfig> {
+  if (!globals) return DEFAULT_MARKET_CONFIG;
+
+  const rawBase = globals.MARKET_BASE_COSTS;
+  const baseObj =
+    rawBase && typeof rawBase === "object" && !Array.isArray(rawBase)
+      ? (rawBase as Record<string, unknown>)
+      : {};
+
+  const pickPositive = (v: unknown, fallback: number): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  const pickNonNeg = (v: unknown, fallback: number): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const pickNonNegInt = (v: unknown, fallback: number): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && Number.isInteger(n) && n >= 0 ? n : fallback;
+  };
+
+  const sellPctRaw = Number(globals.MARKET_SELL_PERCENTAGE);
+  const sellPercentage =
+    Number.isFinite(sellPctRaw) && sellPctRaw > 0 && sellPctRaw <= 1
+      ? sellPctRaw
+      : DEFAULT_MARKET_CONFIG.sellPercentage;
+
+  return {
+    baseCosts: {
+      w: pickPositive(baseObj.w, DEFAULT_MARKET_CONFIG.baseCosts.w),
+      s: pickPositive(baseObj.s, DEFAULT_MARKET_CONFIG.baseCosts.s),
+      f: pickPositive(baseObj.f, DEFAULT_MARKET_CONFIG.baseCosts.f)
+    },
+    increment: pickNonNeg(globals.MARKET_INCREMENT, DEFAULT_MARKET_CONFIG.increment),
+    sellPercentage,
+    maxIncrements: pickNonNegInt(globals.MARKET_MAX_INCREMENTS, DEFAULT_MARKET_CONFIG.maxIncrements),
+    maxDecrements: pickNonNegInt(globals.MARKET_MAX_DECREMENTS, DEFAULT_MARKET_CONFIG.maxDecrements),
+    periodHours: pickPositive(globals.MARKET_PERIOD_HOURS, DEFAULT_MARKET_CONFIG.periodHours)
+  };
+}
 
 /**
  * Exact Market buy/sell price per 100 units (PR #48 half-up rounding faithful to client).
@@ -318,6 +362,94 @@ export function computeMarketPrice(
     return roundHalfUp(buyPrice);
   }
   return roundHalfUp(buyPrice * cfg.sellPercentage);
+}
+
+/**
+ * Computes cumulative gold across `lots` (each lot = 100 units) stepping along the market curve.
+ */
+export function computeMarketTradeGold(
+  resource: "w" | "s" | "f",
+  currentSteps: number,
+  lots: number,
+  action: "buy" | "sell",
+  cfg: MarketConfig = DEFAULT_MARKET_CONFIG
+): { totalGold: number; nextSteps: number } {
+  let step = Math.max(-cfg.maxDecrements, Math.min(cfg.maxIncrements, Math.trunc(currentSteps)));
+  const count = Number.isFinite(lots) ? Math.max(0, Math.trunc(lots)) : 0;
+  let totalGold = 0;
+
+  for (let i = 0; i < count; i++) {
+    totalGold += computeMarketPrice(resource, step, action, cfg);
+    if (action === "buy") {
+      step = Math.min(cfg.maxIncrements, step + 1);
+    } else {
+      step = Math.max(-cfg.maxDecrements, step - 1);
+    }
+  }
+
+  return { totalGold, nextSteps: step };
+}
+
+export const DAILY_BONUS_COOLDOWN_SEC = 24 * 60 * 60;
+export const TREASURE_COOLDOWN_SEC = 4 * 60 * 60;
+export const MAX_GOAL_REWARD_FALLBACK = 500;
+export const SOUL_MIXER_SPEEDUP_CASH = 2;
+
+export interface DailyBonusEntry {
+  qty: number;
+  type: CostType | "hero";
+}
+
+export const DEFAULT_DAILY_BONUS_CONFIG: readonly DailyBonusEntry[] = [
+  { qty: 250, type: "g" },
+  { qty: 1, type: "hero" },
+  { qty: 1, type: "c" },
+  { qty: 1, type: "hero" },
+  { qty: 3, type: "c" }
+];
+
+export const DEFAULT_DAILY_BONUS_HEROES: readonly number[] = [555, 554, 534, 533, 550, 557, 535, 556];
+
+export function resolveDailyBonusConfig(
+  globals?: Readonly<Record<string, unknown>>
+): { entries: DailyBonusEntry[]; heroes: number[] } {
+  let entries: DailyBonusEntry[] = [...DEFAULT_DAILY_BONUS_CONFIG];
+  let heroes: number[] = [...DEFAULT_DAILY_BONUS_HEROES];
+
+  if (globals) {
+    const rawEntries = globals.DAILY_BONUS_CONFIG;
+    if (Array.isArray(rawEntries)) {
+      const parsed: DailyBonusEntry[] = [];
+      for (const raw of rawEntries) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const rec = raw as Record<string, unknown>;
+        const qty = Number(rec.qty);
+        const type = rec.type;
+        if (
+          Number.isFinite(qty) &&
+          qty > 0 &&
+          (type === "g" || type === "w" || type === "s" || type === "f" || type === "c" || type === "hero")
+        ) {
+          parsed.push({ qty: Math.trunc(qty), type });
+        }
+      }
+      if (parsed.length > 0) {
+        entries = parsed;
+      }
+    }
+
+    const rawHeroes = globals.DAILY_BONUS_CONFIG_HEROES;
+    if (Array.isArray(rawHeroes)) {
+      const parsedHeroes = rawHeroes
+        .map((h) => Number(h))
+        .filter((h) => Number.isInteger(h) && h > 0);
+      if (parsedHeroes.length > 0) {
+        heroes = parsedHeroes;
+      }
+    }
+  }
+
+  return { entries, heroes };
 }
 
 /**
