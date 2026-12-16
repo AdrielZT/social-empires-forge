@@ -216,7 +216,7 @@ Hoy existen **9 archivos de producción (23 puntos exactos)** donde el motor lee
 - [x] **B3-05 (`fix/command-server-validations`):** Conectar `globals.json` en `market_trade_resource` (con reset por periodo), validar cooldown de `win_bonus` (24h), validar `unqueue_unit` (reembolso de comida + coste efectivo) y cerrar exploits de argumentos arbitrarios en `applyCommand.ts` con tests unitarios.
 - [x] **B3-06 (`feat/shop-categories-and-buy-cash`):** Cargar `packages/game-data/data/categories.json` en `gameApi.ts`/`gameStore.ts` para poblar todas las subcategorías en `ShopModal.tsx`, usar `it.newItem`, mostrar coste efectivo + comida de entrenamiento + bloqueo por recursos y soportar `buy_cash`.
 - [x] **B3-07 (`feat/savefile-schema-versioning`):** Introducir `schemaVersion` y función pura `migrateSaveFile()` en `packages/shared-types/src/game-data.ts` (eliminando mutaciones en RAM como `privateState.mana = 30` en `gameStore.ts:467` y el truncado silencioso a 200 de `warehousedUnitsField`) con tests en `shared-types`.
-- [ ] **B3-08 (`feat/levelup-and-shop-packs-ui`):** Paginar ítems desbloqueados y mostrar hechizos desbloqueados en `LevelUpModal.tsx`, corregir XP bar en nivel 100 (`App.tsx:145`) y evaluar integración de `offer_packs.json` / `shop_rotation.json` tras recibir capturas de referencia.
+- [x] **B3-08 (`feat/levelup-and-shop-packs-ui`):** Paginar ítems desbloqueados y mostrar hechizos desbloqueados en `LevelUpModal.tsx`, corregir XP bar en nivel 100 (`App.tsx:154`) (`offer_packs.json` / `shop_rotation.json` diferidos hasta recibir capturas clásicas de referencia).
 
 ---
 

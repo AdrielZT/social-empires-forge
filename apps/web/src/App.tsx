@@ -9,7 +9,7 @@ import { MagicBar } from "./components/MagicBar.js";
 import { ExtendedPortrait } from "./components/ExtendedPortrait.js";
 import { WorldMapModal } from "./components/WorldMapModal.js";
 import { SystemsModal } from "./components/SystemsModal.js";
-import { LevelUpModal } from "./components/LevelUpModal.js";
+import { computeXpBarProgress, formatXpTooltip, LevelUpModal } from "./components/LevelUpModal.js";
 import { NestModal } from "./components/NestModal.js";
 import { PopupCollectModal } from "./components/PopupCollectModal.js";
 import { PopupExpandModal } from "./components/PopupExpandModal.js";
@@ -151,12 +151,8 @@ export function App() {
     .filter(([, uids]) => uids.length > 0)
     .sort((a, b) => a[0] - b[0]);
 
-  const curLvlXp = Number(levels[Math.max(0, resources.level - 1)]?.exp_required ?? 0);
-  const nextLvlXp = Number(levels[resources.level]?.exp_required ?? curLvlXp + 100);
-  const xpPct =
-    nextLvlXp > curLvlXp
-      ? Math.max(0, Math.min(100, Math.round(((resources.xp - curLvlXp) / (nextLvlXp - curLvlXp)) * 100)))
-      : 100;
+  const xpProgress = computeXpBarProgress(resources.level, resources.xp, levels);
+  const xpTooltip = formatXpTooltip(resources.xp, xpProgress, locale);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#2b5216]">
@@ -185,7 +181,7 @@ export function App() {
               {/* Overlapping Classic Golden Star Level Badge */}
               <div
                 data-testid="hud-level-badge"
-                title={`${activeSave?.playerInfo.name ?? t.appTitle} · XP ${resources.xp.toLocaleString()}/${nextLvlXp.toLocaleString()}`}
+                title={`${activeSave?.playerInfo.name ?? t.appTitle} · ${xpTooltip}`}
                 className="absolute -bottom-2 -left-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#78350f] bg-gradient-to-b from-[#fef08a] via-[#facc15] to-[#ca8a04] text-sm font-black text-[#3a1a03] shadow-md"
               >
                 {resources.level}
@@ -194,10 +190,16 @@ export function App() {
 
             {/* Compact XP Progress Bar */}
             <div
-              title={`${resources.xp.toLocaleString()} / ${nextLvlXp.toLocaleString()} XP`}
+              data-testid="hud-xp-bar"
+              title={xpTooltip}
               className="mt-2.5 h-2 w-[66px] overflow-hidden rounded-full border border-[#d49b2a] bg-[#1e1005]"
             >
-              <div className="h-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-all" style={{ width: `${xpPct}%` }} />
+              <div
+                className={`h-full bg-gradient-to-r transition-all ${
+                  xpProgress.isMaxLevel ? "from-amber-300 to-yellow-400" : "from-sky-400 to-cyan-300"
+                }`}
+                style={{ width: `${xpProgress.xpPct}%` }}
+              />
             </div>
 
             {/* Population Counter Directly Below Avatar (`194/225` in `image.png`) */}
