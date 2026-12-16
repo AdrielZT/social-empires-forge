@@ -276,6 +276,7 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
     ["/api/game-data/levels", "levels.json"],
     ["/api/game-data/expansion-prices", "expansion_prices.json"],
     ["/api/game-data/collections", "collections.json"],
+    ["/api/game-data/categories", "categories.json"],
     ["/api/game-data/missions", "missions.json"],
     ["/api/game-data/behaviors", "unit_behaviors.json"]
   ];

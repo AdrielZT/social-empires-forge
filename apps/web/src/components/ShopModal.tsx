@@ -1,6 +1,20 @@
 import { useMemo, useState } from "react";
-import { computeEarlyUnlockCashCost } from "@sef/engine-sim";
-import type { GameItem } from "@sef/shared-types";
+import {
+  BUILDING_BLACKSMITH_IDS,
+  BUILDING_UNIVERSITY_IDS,
+  SUBCAT_BUILDING_HOUSE,
+  canAfford,
+  computeEarlyUnlockCashCost,
+  computeEffectiveItemCost,
+  computeTrainingFoodCost,
+  countOwnedHouses,
+  countOwnedItemInstances,
+  getTownHallHouseLimit,
+  isPlayerOwnedItem,
+  type ResourceBag
+} from "@sef/engine-sim";
+import type { GameItem, MapState } from "@sef/shared-types";
+import type { ShopCategoriesMap } from "../api/gameApi.js";
 import { getActiveMap, useGameStore } from "../store/gameStore.js";
 import { CornerRivets } from "./ClassicFrame.js";
 import { ItemThumb } from "./ItemThumb.js";
@@ -8,7 +22,7 @@ import { HudIcon, ResourceIcon } from "./GameIcons.js";
 
 const PAGE_SIZE = 8; // Canonical `BuildingWindow.as:37-45` (`numCols=4, numRows=2, maxButtons=8`)
 
-interface StoreTabDef {
+export interface StoreTabDef {
   id: string;
   labelEs: string;
   labelEn: string;
@@ -16,24 +30,254 @@ interface StoreTabDef {
   accent: string;
 }
 
-const STORE_TABS: StoreTabDef[] = [
-  { id: "12", labelEs: "Novedades", labelEn: "News", icon: "star", accent: "from-rose-500 to-red-700" },
-  { id: "1", labelEs: "Edificios", labelEn: "Buildings", icon: "home", accent: "from-amber-400 to-amber-700" },
-  { id: "4", labelEs: "Decoraciones", labelEn: "Decorations", icon: "trophy", accent: "from-yellow-400 to-amber-600" },
-  { id: "2", labelEs: "Defensa", labelEn: "Defense", icon: "shield", accent: "from-stone-400 to-stone-700" },
-  { id: "3", labelEs: "Ataque", labelEn: "Attack", icon: "sword", accent: "from-sky-400 to-blue-700" },
-  { id: "5", labelEs: "Maravillas", labelEn: "Wonders", icon: "crown", accent: "from-purple-400 to-purple-700" },
-  { id: "all", labelEs: "Todo", labelEn: "All", icon: "grid", accent: "from-emerald-400 to-emerald-700" }
-];
+export interface ShopSubTabDef {
+  id: string;
+  labelEs: string;
+  labelEn: string;
+}
 
-const SUBCAT_FILTERS: Record<string, { id: string; labelEs: string; labelEn: string; match: (it: GameItem) => boolean }[]> = {
-  "1": [
-    { id: "all", labelEs: "Todo", labelEn: "All", match: () => true },
-    { id: "houses", labelEs: "Casas", labelEn: "Houses", match: (i) => i.population > 0 || i.name.toLowerCase().includes("house") },
-    { id: "resources", labelEs: "Recursos", labelEn: "Resources", match: (i) => i.collect > 0 || [121, 122, 123, 124].includes(i.subcatFunctional) },
-    { id: "special", labelEs: "Especiales", labelEn: "Special", match: (i) => i.subcatFunctional === 139 || i.id === 1529 || i.id === 1233 || i.id === 1255 || i.id === 1394 }
-  ]
+const CLASSIC_TAB_ORDER = ["12", "1", "4", "2", "3", "5", "0"] as const;
+
+const TAB_VISUAL_OVERRIDES: Record<string, StoreTabDef> = {
+  "12": { id: "12", labelEs: "Novedades", labelEn: "News", icon: "star", accent: "from-rose-500 to-red-700" },
+  "1": { id: "1", labelEs: "Edificios", labelEn: "Buildings", icon: "home", accent: "from-amber-400 to-amber-700" },
+  "4": { id: "4", labelEs: "Decoraciones", labelEn: "Decorations", icon: "trophy", accent: "from-yellow-400 to-amber-600" },
+  "2": { id: "2", labelEs: "Defensa", labelEn: "Defense", icon: "shield", accent: "from-stone-400 to-stone-700" },
+  "3": { id: "3", labelEs: "Ataque", labelEn: "Attack", icon: "sword", accent: "from-sky-400 to-blue-700" },
+  "5": { id: "5", labelEs: "Maravillas", labelEn: "Wonders", icon: "crown", accent: "from-purple-400 to-purple-700" },
+  "0": { id: "all", labelEs: "Todo", labelEn: "All", icon: "grid", accent: "from-emerald-400 to-emerald-700" }
 };
+
+const SUBCATEGORY_ES_LABELS: Record<string, string> = {
+  All: "Todo",
+  Houses: "Casas",
+  Resources: "Recursos",
+  Miscellaneous: "Varios",
+  Investigation: "Investigación",
+  Turrets: "Torres",
+  Walls: "Murallas",
+  Castles: "Castillos",
+  Refuges: "Refugios",
+  Infantry: "Infantería",
+  Archers: "Arqueros",
+  Cavalry: "Caballería",
+  "Siege weapons": "Asedio",
+  Specials: "Especiales",
+  Trees: "Árboles",
+  Flowers: "Flores",
+  Flags: "Banderas",
+  Statues: "Estatuas",
+  Others: "Otros",
+  Wonders: "Maravillas",
+  "Limited Edition": "Edición Limitada",
+  New: "Nuevos"
+};
+
+export function buildShopTabs(categories: ShopCategoriesMap): StoreTabDef[] {
+  const keys = Object.keys(categories);
+  if (keys.length === 0) {
+    return CLASSIC_TAB_ORDER.map((k) => TAB_VISUAL_OVERRIDES[k]!);
+  }
+
+  const orderedKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const key of CLASSIC_TAB_ORDER) {
+    if (Object.prototype.hasOwnProperty.call(categories, key)) {
+      orderedKeys.push(key);
+      seen.add(key);
+    }
+  }
+  const extraKeys = keys
+    .filter((k) => !seen.has(k))
+    .sort((a, b) => {
+      const na = Number(a);
+      const nb = Number(b);
+      if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+      return a.localeCompare(b);
+    });
+  for (const key of extraKeys) {
+    orderedKeys.push(key);
+  }
+
+  return orderedKeys.map((key) => {
+    const preset = TAB_VISUAL_OVERRIDES[key];
+    if (preset) return preset;
+    const rawName = categories[key]?.name?.trim() || key;
+    return {
+      id: key === "0" ? "all" : key,
+      labelEs: SUBCATEGORY_ES_LABELS[rawName] ?? rawName,
+      labelEn: rawName,
+      icon: "grid",
+      accent: "from-amber-400 to-amber-700"
+    };
+  });
+}
+
+export function buildShopSubcategories(categories: ShopCategoriesMap, activeTab: string): ShopSubTabDef[] {
+  if (activeTab === "all") return [];
+  const subs = categories[activeTab]?.sub ?? [];
+  if (subs.length === 0) return [];
+  return [
+    { id: "all", labelEs: "Todo", labelEn: "All" },
+    ...subs.map((s) => ({
+      id: String(s.id),
+      labelEs: SUBCATEGORY_ES_LABELS[s.name] ?? s.name,
+      labelEn: s.name
+    }))
+  ];
+}
+
+export function matchesShopCategory(item: GameItem, activeTab: string, subFilter: string): boolean {
+  if (activeTab === "all") return true;
+  if (activeTab === "12") {
+    if (subFilter === "all") {
+      return item.categoryId === 12 || item.newItem;
+    }
+    if (subFilter === "122") {
+      return item.newItem || (item.categoryId === 12 && item.subcategoryId === 122);
+    }
+    return item.categoryId === 12 && String(item.subcategoryId) === subFilter;
+  }
+  if (String(item.categoryId) !== activeTab) return false;
+  if (subFilter === "all") return true;
+  return String(item.subcategoryId) === subFilter;
+}
+
+export type ShopLimitBlockReason = null | "population" | "units_limit" | "house_limit";
+
+export interface ShopItemPricing {
+  effectiveCost: number;
+  hasDiscount: boolean;
+  foodCost: number;
+  supportsBuyCash: boolean;
+  cashCost: number;
+  canAffordNormal: boolean;
+  canAffordCash: boolean;
+  limitBlockReason: ShopLimitBlockReason;
+  canBuyNormal: boolean;
+  canBuyWithCash: boolean;
+}
+
+export function computeShopItemPricing(
+  item: GameItem,
+  ctx: {
+    activeMap?: MapState;
+    itemsById: ReadonlyMap<number, GameItem>;
+    globals: Readonly<Record<string, unknown>>;
+    resources: {
+      coins: number;
+      wood: number;
+      stone: number;
+      food: number;
+      cash: number;
+      mana: number;
+      population: number;
+      maxPopulation: number;
+    };
+    adminMode: boolean;
+    isLocked: boolean;
+    hasBlacksmith?: boolean;
+    hasUniversity?: boolean;
+    ownedHouseCount?: number;
+    townHallHouseLimit?: number | null;
+  }
+): ShopItemPricing {
+  const hasBlacksmith =
+    ctx.hasBlacksmith ?? Boolean(ctx.activeMap?.items.some((t) => BUILDING_BLACKSMITH_IDS.has(t[0])));
+  const hasUniversity =
+    ctx.hasUniversity ?? Boolean(ctx.activeMap?.items.some((t) => BUILDING_UNIVERSITY_IDS.has(t[0])));
+
+  const rawFoodRate = Number(ctx.globals.FOOD_PER_GOLD_INTRAINING ?? 0.25);
+  const foodRate = Number.isFinite(rawFoodRate) && rawFoodRate >= 0 ? rawFoodRate : 0.25;
+
+  const effectiveCost = computeEffectiveItemCost(item, { hasBlacksmith, hasUniversity });
+  const hasDiscount = effectiveCost < item.cost;
+  const foodCost = computeTrainingFoodCost(item, foodRate);
+
+  const bag: ResourceBag = {
+    coins: ctx.resources.coins,
+    wood: ctx.resources.wood,
+    stone: ctx.resources.stone,
+    food: ctx.resources.food,
+    cash: ctx.resources.cash,
+    mana: ctx.resources.mana
+  };
+
+  const canAffordPrimary = canAfford(bag, item.costType, effectiveCost);
+  const canAffordFood =
+    item.costType === "f" ? bag.food >= effectiveCost + foodCost : bag.food >= foodCost;
+  const canAffordNormal = ctx.adminMode || (canAffordPrimary && canAffordFood);
+
+  const supportsBuyCash = item.costUnitCash > 0 && item.costType !== "c";
+  const cashCost = supportsBuyCash ? item.costUnitCash : 0;
+  const canAffordCash = supportsBuyCash && (ctx.adminMode || bag.cash >= cashCost);
+
+  let limitBlockReason: ShopLimitBlockReason = null;
+  if (!ctx.adminMode) {
+    const mapRace = ctx.activeMap?.race || "h";
+    if (
+      item.type === "u" &&
+      item.population > 0 &&
+      isPlayerOwnedItem(item, mapRace) &&
+      ctx.resources.population + item.population > ctx.resources.maxPopulation
+    ) {
+      limitBlockReason = "population";
+    } else if (
+      ctx.activeMap &&
+      item.unitsLimit > 0 &&
+      countOwnedItemInstances(ctx.activeMap, item.id, { includeStorage: true }) >= item.unitsLimit
+    ) {
+      limitBlockReason = "units_limit";
+    } else if (
+      ctx.activeMap &&
+      item.type === "b" &&
+      item.subcatFunctional === SUBCAT_BUILDING_HOUSE &&
+      isPlayerOwnedItem(item, mapRace)
+    ) {
+      const thLimit =
+        ctx.townHallHouseLimit !== undefined
+          ? ctx.townHallHouseLimit
+          : getTownHallHouseLimit(ctx.activeMap, ctx.itemsById, ctx.globals);
+      const ownedHouses =
+        ctx.ownedHouseCount !== undefined
+          ? ctx.ownedHouseCount
+          : countOwnedHouses(ctx.activeMap, ctx.itemsById);
+      if (thLimit !== null && ownedHouses >= thLimit) {
+        limitBlockReason = "house_limit";
+      }
+    }
+  }
+
+  const canBuyNormal = !ctx.isLocked && (ctx.adminMode || (canAffordNormal && limitBlockReason === null));
+  const canBuyWithCash =
+    !ctx.isLocked && supportsBuyCash && (ctx.adminMode || (canAffordCash && limitBlockReason === null));
+
+  return {
+    effectiveCost,
+    hasDiscount,
+    foodCost,
+    supportsBuyCash,
+    cashCost,
+    canAffordNormal,
+    canAffordCash,
+    limitBlockReason,
+    canBuyNormal,
+    canBuyWithCash
+  };
+}
+
+function formatLimitBlockMessage(reason: ShopLimitBlockReason, unitsLimit: number, es: boolean): string {
+  switch (reason) {
+    case "population":
+      return es ? "Población máxima alcanzada" : "Population limit reached";
+    case "units_limit":
+      return es ? `Límite alcanzado (${unitsLimit})` : `Limit reached (${unitsLimit})`;
+    case "house_limit":
+      return es ? "Límite de casas para tu Ayuntamiento" : "House limit reached for Town Hall";
+    default:
+      return "";
+  }
+}
 
 /**
  * Authentic Social Empires 1.4.07 Shop Modal (`StoreMC` + `BuildingWindow.as`, 1:1 with `image_3.png`):
@@ -44,11 +288,14 @@ const SUBCAT_FILTERS: Record<string, { id: string; labelEs: string; labelEn: str
  * - 4x2 ivory card grid (8 items/page) with yellow left/right pagination arrows & white speech-bubble hover tooltip
  */
 export function ShopModal(props: {
-  onSelectPlace: (item: GameItem) => void;
+  onSelectPlace: (item: GameItem, payWithCash?: boolean) => void;
   onUnlockEarly: (item: GameItem, cashCost: number) => void;
 }) {
   const locale = useGameStore((s) => s.locale);
   const items = useGameStore((s) => s.items);
+  const itemsById = useGameStore((s) => s.itemsById);
+  const categories = useGameStore((s) => s.categories);
+  const globals = useGameStore((s) => s.globals);
   const resources = useGameStore((s) => s.resources);
   const activeSave = useGameStore((s) => s.activeSave);
   const activeMapIndex = useGameStore((s) => s.activeMapIndex);
@@ -65,15 +312,26 @@ export function ShopModal(props: {
   const [hoveredItem, setHoveredItem] = useState<GameItem | null>(null);
 
   const playerLevel = resources.level;
-  const playerRace = getActiveMap(activeSave, activeMapIndex)?.race ?? "h";
+  const activeMap = getActiveMap(activeSave, activeMapIndex);
+  const playerRace = activeMap?.race ?? "h";
   const unlockedEarlySet = useMemo(() => {
     const raw = activeSave?.privateState?.unlockedEarlyBuildings;
     return new Set(Array.isArray(raw) ? raw.map(Number) : []);
   }, [activeSave]);
 
+  const mapContext = useMemo(() => {
+    const hasBlacksmith = Boolean(activeMap?.items.some((t) => BUILDING_BLACKSMITH_IDS.has(t[0])));
+    const hasUniversity = Boolean(activeMap?.items.some((t) => BUILDING_UNIVERSITY_IDS.has(t[0])));
+    const ownedHouseCount = activeMap ? countOwnedHouses(activeMap, itemsById) : 0;
+    const townHallHouseLimit = activeMap ? getTownHallHouseLimit(activeMap, itemsById, globals) : null;
+    return { hasBlacksmith, hasUniversity, ownedHouseCount, townHallHouseLimit };
+  }, [activeMap, itemsById, globals]);
+
+  const storeTabs = useMemo(() => buildShopTabs(categories), [categories]);
+  const subTabs = useMemo(() => buildShopSubcategories(categories, activeTab), [categories, activeTab]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const subDef = (SUBCAT_FILTERS[activeTab] ?? []).find((s) => s.id === subFilter);
     const list = items.filter((it) => {
       if (it.onlyMobile || !it.imgName) return false;
       if (!adminMode) {
@@ -83,8 +341,7 @@ export function ShopModal(props: {
       } else if (!adminShowHidden && !it.inStore) {
         return false;
       }
-      if (activeTab !== "all" && String(it.categoryId) !== activeTab) return false;
-      if (subDef && !subDef.match(it)) return false;
+      if (!matchesShopCategory(it, activeTab, subFilter)) return false;
       if (
         q &&
         !it.name.toLowerCase().includes(q) &&
@@ -109,8 +366,17 @@ export function ShopModal(props: {
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
-  // Also count locked items across current view for User Mode clarity
-  const subTabs = SUBCAT_FILTERS[activeTab] ?? [];
+  const hoveredPricing = hoveredItem
+    ? computeShopItemPricing(hoveredItem, {
+        activeMap,
+        itemsById,
+        globals,
+        resources,
+        adminMode,
+        isLocked: !adminMode && hoveredItem.minLevel > playerLevel && !unlockedEarlySet.has(hoveredItem.id),
+        ...mapContext
+      })
+    : null;
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-black/55 p-3 backdrop-blur-[1px]">
@@ -194,12 +460,13 @@ export function ShopModal(props: {
 
         {/* Protruding Illustrated Category Tabs Above Top Border (`image_3.png`) */}
         <div className="absolute -top-9 left-28 right-10 z-20 flex items-end justify-center gap-2">
-          {STORE_TABS.map((tab) => {
+          {storeTabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
+                data-testid={`shop-tab-${tab.id}`}
                 onClick={() => {
                   setActiveTab(tab.id);
                   setSubFilter("all");
@@ -254,6 +521,7 @@ export function ShopModal(props: {
                 <button
                   key={sub.id}
                   type="button"
+                  data-testid={`shop-subtab-${sub.id}`}
                   onClick={() => {
                     setSubFilter(sub.id);
                     setPage(0);
@@ -310,7 +578,30 @@ export function ShopModal(props: {
               const isLocked = !adminMode && it.minLevel > playerLevel && !unlockedEarlySet.has(it.id);
               const earlyCash = isLocked ? computeEarlyUnlockCashCost(it.minLevel) : 0;
               const canAffordEarly = resources.cash >= earlyCash;
-              const isNew = it.minLevel >= playerLevel && it.minLevel <= playerLevel + 2;
+              const isNew = Boolean(it.newItem);
+              const pricing = computeShopItemPricing(it, {
+                activeMap,
+                itemsById,
+                globals,
+                resources,
+                adminMode,
+                isLocked,
+                ...mapContext
+              });
+              const normalBlockTitle = !pricing.canBuyNormal
+                ? pricing.limitBlockReason
+                  ? formatLimitBlockMessage(pricing.limitBlockReason, it.unitsLimit, es)
+                  : es
+                    ? "Recursos o comida insuficientes"
+                    : "Insufficient resources or food"
+                : undefined;
+              const cashBlockTitle = !pricing.canBuyWithCash
+                ? pricing.limitBlockReason
+                  ? formatLimitBlockMessage(pricing.limitBlockReason, it.unitsLimit, es)
+                  : es
+                    ? "Cash insuficiente"
+                    : "Insufficient cash"
+                : undefined;
 
               return (
                 <div
@@ -375,20 +666,64 @@ export function ShopModal(props: {
                         <span>{earlyCash}</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          props.onSelectPlace(it);
-                          setActiveModal(null);
-                        }}
-                        className="mt-0.5 flex w-full items-center justify-between rounded-md border border-[#d49b2a] bg-gradient-to-b from-[#fff5cc] to-[#f8d76e] px-2 py-0.5 text-[10px] font-black text-[#3a1f07] hover:brightness-105 cursor-pointer shadow-sm"
-                      >
-                        <span>{es ? "COSTE:" : "COST:"}</span>
-                        <span className="flex items-center gap-1">
-                          <span>{it.cost.toLocaleString()}</span>
-                          <ResourceIcon type={it.costType || "g"} size={14} />
-                        </span>
-                      </button>
+                      <div className="space-y-1 pt-0.5">
+                        <button
+                          type="button"
+                          data-testid={`btn-buy-${it.id}`}
+                          disabled={!pricing.canBuyNormal}
+                          title={normalBlockTitle}
+                          onClick={() => {
+                            props.onSelectPlace(it, false);
+                            setActiveModal(null);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-md border px-2 py-0.5 text-[10px] font-black ${
+                            pricing.canBuyNormal
+                              ? "border-[#d49b2a] bg-gradient-to-b from-[#fff5cc] to-[#f8d76e] text-[#3a1f07] hover:brightness-105 cursor-pointer shadow-sm"
+                              : "border-stone-300 bg-stone-200 text-stone-500 cursor-not-allowed"
+                          }`}
+                        >
+                          <span>{es ? "COSTE:" : "COST:"}</span>
+                          <span className="flex items-center gap-1">
+                            {pricing.hasDiscount && (
+                              <span className="text-[9px] line-through opacity-60">
+                                {it.cost.toLocaleString()}
+                              </span>
+                            )}
+                            <span className={pricing.hasDiscount && pricing.canBuyNormal ? "text-emerald-800" : ""}>
+                              {pricing.effectiveCost.toLocaleString()}
+                            </span>
+                            <ResourceIcon type={it.costType || "g"} size={14} />
+                            {pricing.foodCost > 0 && (
+                              <>
+                                <span className="ml-0.5">+{pricing.foodCost.toLocaleString()}</span>
+                                <ResourceIcon type="f" size={12} />
+                              </>
+                            )}
+                          </span>
+                        </button>
+
+                        {pricing.supportsBuyCash && (
+                          <button
+                            type="button"
+                            data-testid={`btn-buy-cash-${it.id}`}
+                            disabled={!pricing.canBuyWithCash}
+                            title={cashBlockTitle}
+                            onClick={() => {
+                              props.onSelectPlace(it, true);
+                              setActiveModal(null);
+                            }}
+                            className={`flex w-full items-center justify-center gap-1 rounded-md py-0.5 text-[10px] font-black ${
+                              pricing.canBuyWithCash
+                                ? "sp-btn-green cursor-pointer"
+                                : "bg-stone-300 text-stone-600 cursor-not-allowed"
+                            }`}
+                          >
+                            <span>{es ? "CON CASH:" : "BUY CASH:"}</span>
+                            <span>{pricing.cashCost.toLocaleString()}</span>
+                            <ResourceIcon type="c" size={12} />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -420,6 +755,17 @@ export function ShopModal(props: {
                   💰 +{hoveredItem.collect} ({hoveredItem.collectType || "g"})
                 </span>
               )}
+              {hoveredPricing && hoveredPricing.foodCost > 0 && (
+                <span>🍖 {hoveredPricing.foodCost.toLocaleString()}</span>
+              )}
+              {hoveredPricing && hoveredPricing.hasDiscount && (
+                <span className="text-emerald-700">
+                  🏷️ -10% ({hoveredPricing.effectiveCost.toLocaleString()})
+                </span>
+              )}
+              {hoveredPricing && hoveredPricing.supportsBuyCash && (
+                <span>💵 {hoveredPricing.cashCost.toLocaleString()} Cash</span>
+              )}
               <span>📐 {hoveredItem.width}×{hoveredItem.height}</span>
             </div>
           </div>
@@ -428,3 +774,4 @@ export function ShopModal(props: {
     </div>
   );
 }
+

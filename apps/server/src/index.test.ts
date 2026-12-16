@@ -14,6 +14,14 @@ describe("sef-server Phase 2 & 3 Authoritative API", () => {
     expect(meta.json().counts.items).toBeGreaterThan(1500);
     expect(meta.json().counts.magics).toBe(15);
 
+    const categories = await app.inject({ method: "GET", url: "/api/game-data/categories" });
+    expect(categories.statusCode).toBe(200);
+    const catsBody = categories.json() as Record<string, { sub: unknown[] }>;
+    for (const key of ["1", "2", "3", "4", "5", "12"]) {
+      expect(Array.isArray(catsBody[key]?.sub)).toBe(true);
+      expect(catsBody[key]!.sub.length).toBeGreaterThan(0);
+    }
+
     const maps = await app.inject({ method: "GET", url: "/api/maps" });
     expect(maps.statusCode).toBe(200);
     expect(maps.json().maps.length).toBeGreaterThan(35);

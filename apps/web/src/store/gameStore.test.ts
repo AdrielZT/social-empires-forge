@@ -3,6 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { GameItem, MapState, SaveFile } from "@sef/shared-types";
+import type { ShopCategoriesMap } from "../api/gameApi.js";
+import {
+  buildShopSubcategories,
+  buildShopTabs,
+  computeShopItemPricing,
+  matchesShopCategory
+} from "../components/ShopModal.js";
 import { computeResourcesFromSave, getActiveMap, useGameStore } from "./gameStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -520,5 +527,277 @@ describe("@sef/web gameStore — B3-02 placingStoredItemId and storage UI wiring
     expect(controllerSrc).toMatch(/storeSelected[\s\S]*SUBCAT_BUILDING_TOWNHALL/);
 
     expect(appSrc).toMatch(/setPlacingStoredItemId\(null\)/);
+  });
+});
+
+describe("@sef/web B3-06 — shop categories, newItem, pricing/blocking, and buy_cash", () => {
+  beforeEach(() => {
+    useGameStore.setState({
+      categories: {},
+      cursorTool: "normal",
+      placingItemId: null,
+      placingItemPayWithCash: false,
+      placingStoredItemId: null,
+      movingEntityUid: null,
+      castingMagicId: null
+    });
+  });
+
+  it("initializes categories={} and placingItemPayWithCash=false and clears Cash flag across placement/tool resets", () => {
+    expect(useGameStore.getState().categories).toEqual({});
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    expect(useGameStore.getState().placingItemId).toBe(797);
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(true);
+
+    // Calling setPlacingItemId without payWithCash defaults to false
+    useGameStore.getState().setPlacingItemId(1);
+    expect(useGameStore.getState().placingItemId).toBe(1);
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    useGameStore.getState().setPlacingItemId(null);
+    expect(useGameStore.getState().placingItemId).toBeNull();
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    useGameStore.getState().setPlacingStoredItemId(508);
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    useGameStore.getState().setMovingEntityUid(5);
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    useGameStore.getState().setCastingMagicId(2);
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+
+    useGameStore.getState().setPlacingItemId(797, true);
+    useGameStore.getState().setCursorTool("bulldoze");
+    expect(useGameStore.getState().placingItemPayWithCash).toBe(false);
+  });
+
+  it("builds tabs/subcategories from real categories.json (extensible to custom categories) and filters including it.newItem", () => {
+    const categories = JSON.parse(
+      fs.readFileSync(path.resolve(WEB_SRC_DIR, "../../../packages/game-data/data/categories.json"), "utf-8")
+    ) as ShopCategoriesMap;
+    const items = JSON.parse(
+      fs.readFileSync(path.resolve(WEB_SRC_DIR, "../../../packages/game-data/data/items.json"), "utf-8")
+    ) as GameItem[];
+
+    const tabs = buildShopTabs(categories);
+    expect(tabs.map((t) => t.id)).toEqual(["12", "1", "4", "2", "3", "5", "all"]);
+
+    const withExtra: ShopCategoriesMap = {
+      ...categories,
+      "99": { id: 99, name: "Events", sub: [{ id: 991, name: "Seasonal", parent: 99 }] }
+    };
+    const extendedTabs = buildShopTabs(withExtra);
+    expect(extendedTabs.map((t) => t.id)).toEqual(["12", "1", "4", "2", "3", "5", "all", "99"]);
+    expect(buildShopSubcategories(withExtra, "99")).toEqual([
+      { id: "all", labelEs: "Todo", labelEn: "All" },
+      { id: "991", labelEs: "Seasonal", labelEn: "Seasonal" }
+    ]);
+
+    for (const tabId of ["1", "2", "3", "4", "5", "12"]) {
+      const subTabs = buildShopSubcategories(categories, tabId);
+      expect(subTabs[0]).toEqual({ id: "all", labelEs: "Todo", labelEn: "All" });
+      expect(subTabs.length).toBe(categories[tabId]!.sub.length + 1);
+    }
+    expect(buildShopSubcategories(categories, "all")).toEqual([]);
+
+    const turret = items.find((i) => i.inStore && i.categoryId === 2 && i.subcategoryId === 21)!;
+    const wall = items.find((i) => i.inStore && i.categoryId === 2 && i.subcategoryId === 22)!;
+    expect(matchesShopCategory(turret, "2", "21")).toBe(true);
+    expect(matchesShopCategory(wall, "2", "21")).toBe(false);
+
+    const newBadgeItem = items.find((i) => i.inStore && i.newItem && i.categoryId !== 12)!;
+    expect(newBadgeItem).toBeDefined();
+    expect(matchesShopCategory(newBadgeItem, "12", "all")).toBe(true);
+    expect(matchesShopCategory(newBadgeItem, "12", "122")).toBe(true);
+    expect(matchesShopCategory(newBadgeItem, "12", "121")).toBe(false);
+
+    const limitedEdition = items.find((i) => i.inStore && i.categoryId === 12 && i.subcategoryId === 121)!;
+    expect(limitedEdition).toBeDefined();
+    expect(matchesShopCategory(limitedEdition, "12", "all")).toBe(true);
+    expect(matchesShopCategory(limitedEdition, "12", "121")).toBe(true);
+    expect(matchesShopCategory(limitedEdition, "12", "122")).toBe(false);
+  });
+
+  it("computes Blacksmith/University discounts, training food cost, resource/limit blocking, and buy_cash eligibility", () => {
+    const blacksmith = makeItem(22, "b", 0, "h", 134);
+    const university = makeItem(25, "b", 0, "h", 134);
+    const townHall = makeItem(26, "b", 0, "h", 135);
+    const house = makeItem(1, "b", 4, "h", 111);
+    const limitedMill: GameItem = { ...makeItem(5, "b", 0, "h", 121), unitsLimit: 1, cost: 100, costType: "w" };
+
+    const footman: GameItem = {
+      ...makeItem(797, "u", 1, "h", 78),
+      cost: 2400,
+      costType: "g",
+      costUnitCash: 6
+    };
+    const siege: GameItem = {
+      ...makeItem(520, "u", 2, "h", 81),
+      cost: 1000,
+      costType: "g",
+      costUnitCash: 0
+    };
+    const cashOnlyWonder: GameItem = {
+      ...makeItem(1299, "b", 0, "a", 139),
+      cost: 100,
+      costType: "c",
+      costUnitCash: 100
+    };
+
+    const itemsById = new Map<number, GameItem>([
+      [22, blacksmith],
+      [25, university],
+      [26, townHall],
+      [1, house],
+      [5, limitedMill],
+      [797, footman],
+      [520, siege],
+      [1299, cashOnlyWonder]
+    ]);
+    const globals = {
+      FOOD_PER_GOLD_INTRAINING: 0.25,
+      TOWNHALL_HOUSE_LIMIT: { "26": 2 }
+    };
+    const map = makeMap(0, {
+      items: [
+        [22, 46, 46, 0, 0, 0, [], {}],
+        [25, 48, 48, 0, 0, 0, [], {}],
+        [26, 50, 50, 0, 0, 0, [], {}],
+        [1, 52, 52, 0, 0, 0, [], {}],
+        [5, 54, 54, 0, 0, 0, [], {}]
+      ]
+    });
+
+    // 1. Blacksmith 10% discount (2400 -> 2160), foodCost = ceil(2400 * 0.25) = 600, supportsBuyCash = true
+    const affordable = computeShopItemPricing(footman, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 2200, wood: 500, stone: 500, food: 600, cash: 6, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(affordable.effectiveCost).toBe(2160);
+    expect(affordable.hasDiscount).toBe(true);
+    expect(affordable.foodCost).toBe(600);
+    expect(affordable.supportsBuyCash).toBe(true);
+    expect(affordable.cashCost).toBe(6);
+    expect(affordable.canBuyNormal).toBe(true);
+    expect(affordable.canBuyWithCash).toBe(true);
+
+    // 2. University 10% discount on siege (1000 -> 900) and food shortage blocks normal buy while Cash stays active
+    const noFood = computeShopItemPricing(siege, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 5000, wood: 500, stone: 500, food: 100, cash: 20, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(noFood.effectiveCost).toBe(900);
+    expect(noFood.hasDiscount).toBe(true);
+    expect(noFood.foodCost).toBe(250);
+    expect(noFood.canAffordNormal).toBe(false);
+    expect(noFood.canBuyNormal).toBe(false);
+
+    const noGoldButCashOk = computeShopItemPricing(footman, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 6, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(noGoldButCashOk.canBuyNormal).toBe(false);
+    expect(noGoldButCashOk.canBuyWithCash).toBe(true);
+
+    // 3. Population cap blocks BOTH normal and Cash in User Mode, bypassed in Admin Mode
+    const popFull = computeShopItemPricing(footman, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 9999, wood: 500, stone: 500, food: 9999, cash: 50, mana: 30, population: 10, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(popFull.limitBlockReason).toBe("population");
+    expect(popFull.canBuyNormal).toBe(false);
+    expect(popFull.canBuyWithCash).toBe(false);
+
+    const popFullAdmin = computeShopItemPricing(footman, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 0, mana: 0, population: 10, maxPopulation: 10 },
+      adminMode: true,
+      isLocked: false
+    });
+    expect(popFullAdmin.limitBlockReason).toBeNull();
+    expect(popFullAdmin.canBuyNormal).toBe(true);
+    expect(popFullAdmin.canBuyWithCash).toBe(true);
+
+    // 4. unitsLimit & TOWNHALL_HOUSE_LIMIT block in User Mode
+    const millLimit = computeShopItemPricing(limitedMill, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 9999, wood: 9999, stone: 500, food: 9999, cash: 50, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(millLimit.limitBlockReason).toBe("units_limit");
+    expect(millLimit.canBuyNormal).toBe(false);
+
+    const houseAtLimitMap = makeMap(0, {
+      items: [
+        [26, 50, 50, 0, 0, 0, [], {}],
+        [1, 52, 52, 0, 0, 0, [], {}],
+        [1, 54, 54, 0, 0, 0, [], {}]
+      ]
+    });
+    const houseBlocked = computeShopItemPricing(house, {
+      activeMap: houseAtLimitMap,
+      itemsById,
+      globals,
+      resources: { coins: 9999, wood: 9999, stone: 500, food: 9999, cash: 50, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(houseBlocked.limitBlockReason).toBe("house_limit");
+    expect(houseBlocked.canBuyNormal).toBe(false);
+
+    // 5. Items whose primary costType === "c" do NOT show duplicate Cash button
+    const cashPrimary = computeShopItemPricing(cashOnlyWonder, {
+      activeMap: map,
+      itemsById,
+      globals,
+      resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 200, mana: 30, population: 2, maxPopulation: 10 },
+      adminMode: false,
+      isLocked: false
+    });
+    expect(cashPrimary.supportsBuyCash).toBe(false);
+    expect(cashPrimary.foodCost).toBe(0);
+    expect(cashPrimary.canBuyNormal).toBe(true);
+    expect(cashPrimary.canBuyWithCash).toBe(false);
+  });
+
+  it("removes hardcoded SUBCAT_FILTERS/new heuristic from ShopModal and wires buy_cash in GameController", () => {
+    const shopSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "components/ShopModal.tsx"), "utf-8");
+    const controllerSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "engine/GameController.ts"), "utf-8");
+    const appSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "App.tsx"), "utf-8");
+
+    expect(shopSrc).not.toMatch(/\bSUBCAT_FILTERS\b/);
+    expect(shopSrc).not.toMatch(/playerLevel\s*\+\s*2/);
+    expect(shopSrc).toMatch(/it\.newItem/);
+    expect(shopSrc).toMatch(/btn-buy-cash-/);
+    expect(controllerSrc).toMatch(/payWithCash\s*\?\s*"buy_cash"\s*:\s*"buy"/);
+    expect(appSrc).toMatch(/setPlacingItemId\(item\.id,\s*payWithCash\)/);
   });
 });

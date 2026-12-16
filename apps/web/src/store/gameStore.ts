@@ -9,7 +9,7 @@ import {
   type StanceMode,
   type UnitBehaviorProfile
 } from "@sef/engine-sim";
-import { gameApi, type ExpansionPriceEntry } from "../api/gameApi.js";
+import { gameApi, type ExpansionPriceEntry, type ShopCategoriesMap } from "../api/gameApi.js";
 
 export type PlayMode = "village" | "quest" | "survival" | "pvp" | "visit";
 
@@ -163,6 +163,7 @@ interface GameStoreState {
   globals: Record<string, unknown>;
   behaviorsById: Map<number, UnitBehaviorProfile>;
   collections: Record<string, unknown>;
+  categories: ShopCategoriesMap;
   localizationEn: Record<string, string>;
   localizationEs: Record<string, string>;
   availableMaps: MapListEntry[];
@@ -190,6 +191,7 @@ interface GameStoreState {
 
   // Interactive tools & QoL control groups (1..9)
   placingItemId: number | null;
+  placingItemPayWithCash: boolean;
   placingStoredItemId: number | null;
   movingEntityUid: number | null;
   castingMagicId: number | null;
@@ -217,7 +219,7 @@ interface GameStoreState {
   setSpecialInteriorTarget: (target: SpecialInteriorTarget | null) => void;
   setExpandModalExpId: (expId: number | null) => void;
   setVisitingNeighbor: (neighbor: VisitingNeighborState | null) => void;
-  setPlacingItemId: (id: number | null) => void;
+  setPlacingItemId: (id: number | null, payWithCash?: boolean) => void;
   setPlacingStoredItemId: (id: number | null) => void;
   setMovingEntityUid: (uid: number | null) => void;
   setCastingMagicId: (id: number | null) => void;
@@ -304,6 +306,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   globals: {},
   behaviorsById: new Map(),
   collections: {},
+  categories: {},
   localizationEn: {},
   localizationEs: {},
   availableMaps: [],
@@ -329,6 +332,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   visitingNeighbor: null,
 
   placingItemId: null,
+  placingItemPayWithCash: false,
   placingStoredItemId: null,
   movingEntityUid: null,
   castingMagicId: null,
@@ -367,6 +371,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       cursorTool,
       placingItemId: null,
+      placingItemPayWithCash: false,
       placingStoredItemId: null,
       movingEntityUid: null,
       castingMagicId: null
@@ -384,9 +389,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setSpecialInteriorTarget: (specialInteriorTarget) => set({ specialInteriorTarget }),
   setExpandModalExpId: (expandModalExpId) => set({ expandModalExpId }),
   setVisitingNeighbor: (visitingNeighbor) => set({ visitingNeighbor }),
-  setPlacingItemId: (placingItemId) =>
+  setPlacingItemId: (placingItemId, payWithCash = false) =>
     set({
       placingItemId,
+      placingItemPayWithCash: placingItemId !== null ? Boolean(payWithCash) : false,
       placingStoredItemId: null,
       castingMagicId: null,
       movingEntityUid: null,
@@ -396,6 +402,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       placingStoredItemId,
       placingItemId: null,
+      placingItemPayWithCash: false,
       castingMagicId: null,
       movingEntityUid: null,
       cursorTool: placingStoredItemId !== null ? "normal" : get().cursorTool
@@ -404,6 +411,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       movingEntityUid,
       placingItemId: null,
+      placingItemPayWithCash: false,
       placingStoredItemId: null,
       castingMagicId: null,
       cursorTool: movingEntityUid !== null ? "normal" : get().cursorTool
@@ -412,6 +420,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       castingMagicId,
       placingItemId: null,
+      placingItemPayWithCash: false,
       placingStoredItemId: null,
       movingEntityUid: null,
       cursorTool: castingMagicId !== null ? "normal" : get().cursorTool
@@ -497,6 +506,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         behaviorsById,
         availableMaps: bundle.maps,
         collections: bundle.collections,
+        categories: bundle.categories,
         localizationEn: bundle.localizationEn,
         localizationEs: bundle.localizationEs,
         savedEmpires: bundle.saves
