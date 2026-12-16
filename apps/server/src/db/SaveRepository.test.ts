@@ -111,4 +111,47 @@ describe("SaveRepository (SQLite WAL + Idempotent Packet Deduplication)", () => 
 
     repo.close();
   });
+
+  it("stamps schemaVersion 1, normalizes missing mana to 0, preserves >200 warehousedUnits, and rejects schemaVersion 99 (B3-07)", () => {
+    const repo = new SaveRepository(":memory:");
+
+    const legacyTemplate = structuredClone(SAMPLE_SAVE);
+    delete (legacyTemplate as Record<string, unknown>).schemaVersion;
+    delete legacyTemplate.privateState.mana;
+
+    const created = repo.createNewEmpire("Migrated Empire", legacyTemplate);
+    expect(created.schemaVersion).toBe(1);
+    expect(created.privateState.mana).toBe(0);
+
+    const legacyImportPayload = {
+      ...structuredClone(SAMPLE_SAVE),
+      playerInfo: { ...SAMPLE_SAVE.playerInfo, pid: "emp_legacy_srv" },
+      maps: [
+        {
+          ...structuredClone(SAMPLE_SAVE.maps[0]!),
+          warehousedUnits: { "508": 250 }
+        }
+      ],
+      privateState: {}
+    };
+
+    const imported = repo.importSave(legacyImportPayload);
+    expect(imported.schemaVersion).toBe(1);
+    expect(imported.privateState.mana).toBe(0);
+    expect(imported.maps[0]!.warehousedUnits).toHaveLength(250);
+
+    const loaded = repo.getSave("emp_legacy_srv");
+    expect(loaded?.schemaVersion).toBe(1);
+    expect(loaded?.privateState.mana).toBe(0);
+    expect(loaded?.maps[0]?.warehousedUnits).toHaveLength(250);
+
+    expect(() =>
+      repo.importSave({
+        ...structuredClone(SAMPLE_SAVE),
+        schemaVersion: 99
+      })
+    ).toThrow(/schemaVersion/i);
+
+    repo.close();
+  });
 });

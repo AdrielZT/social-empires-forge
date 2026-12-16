@@ -1,6 +1,7 @@
 import {
   CommandBatchRequestSchema,
-  SaveFileSchema,
+  migrateSaveFile,
+  safeMigrateSaveFile,
   type CommandBatchResponse,
   type CommandPayload,
   type GameItem,
@@ -254,7 +255,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
   }
 
   async function idbPutPrimaryOnly(save: SaveFile, activeMapIndex?: number): Promise<void> {
-    const validated = SaveFileSchema.parse(save);
+    const validated = migrateSaveFile(save);
     const rec = toRecord(validated, activeMapIndex);
     const db = await openDb();
     if (!db) {
@@ -364,7 +365,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
 
     for (const pid of allPids) {
       const primaryRec = primaryByPid.get(pid);
-      const primaryParsed = primaryRec ? SaveFileSchema.safeParse(primaryRec.save) : null;
+      const primaryParsed = primaryRec ? safeMigrateSaveFile(primaryRec.save) : null;
       if (primaryRec && primaryParsed?.success) {
         validRecords.push({
           ...primaryRec,
@@ -374,7 +375,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
       }
 
       const backupRec = backupByPid.get(pid);
-      const backupParsed = backupRec ? SaveFileSchema.safeParse(backupRec.save) : null;
+      const backupParsed = backupRec ? safeMigrateSaveFile(backupRec.save) : null;
       if (backupRec && backupParsed?.success) {
         try {
           await idbPutPrimaryOnly(backupParsed.data);
@@ -398,21 +399,21 @@ export function createGameApi(options?: CreateGameApiOptions) {
 
     if (!db) {
       primaryRec = lsReadRecords(LS_FALLBACK_KEY)[pid];
-      const primaryParsed = primaryRec ? SaveFileSchema.safeParse(primaryRec.save) : null;
+      const primaryParsed = primaryRec ? safeMigrateSaveFile(primaryRec.save) : null;
       if (primaryParsed?.success) {
         return primaryParsed.data;
       }
       backupRec = lsReadRecords(LS_BACKUP_KEY)[pid];
     } else {
       primaryRec = await idbGetRecordFromStore(db, STORE_EMPIRES, pid);
-      const primaryParsed = primaryRec ? SaveFileSchema.safeParse(primaryRec.save) : null;
+      const primaryParsed = primaryRec ? safeMigrateSaveFile(primaryRec.save) : null;
       if (primaryParsed?.success) {
         return primaryParsed.data;
       }
       backupRec = await idbGetRecordFromStore(db, STORE_BACKUPS, pid);
     }
 
-    const backupParsed = backupRec ? SaveFileSchema.safeParse(backupRec.save) : null;
+    const backupParsed = backupRec ? safeMigrateSaveFile(backupRec.save) : null;
     if (backupParsed?.success) {
       try {
         await idbPutPrimaryOnly(backupParsed.data);
@@ -426,7 +427,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
   }
 
   async function idbPutEmpire(save: SaveFile, activeMapIndex?: number): Promise<void> {
-    const validated = SaveFileSchema.parse(save);
+    const validated = migrateSaveFile(save);
     const rec = toRecord(validated, activeMapIndex);
     const db = await openDb();
     if (!db) {
@@ -526,7 +527,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
     if (cachedInitialTemplate) return cachedInitialTemplate;
     const res = await fetchFn(dataUrl("maps/initial1407.json"));
     if (!res.ok) throw new Error(`HTTP ${res.status} loading initial1407.json`);
-    cachedInitialTemplate = SaveFileSchema.parse(await res.json());
+    cachedInitialTemplate = migrateSaveFile(await res.json());
     return cachedInitialTemplate;
   }
 
@@ -641,7 +642,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
       cachedExpansionPrices = expansionPrices;
       cachedGlobals = globals;
       if (templateRaw) {
-        cachedInitialTemplate = SaveFileSchema.parse(templateRaw);
+        cachedInitialTemplate = migrateSaveFile(templateRaw);
       }
       cachedMapsByKey = new Map(mapsPayload.maps.map((m) => [m.key, m]));
 
@@ -702,9 +703,10 @@ export function createGameApi(options?: CreateGameApiOptions) {
           cloned.playerInfo.default_map = resolvedIdx;
         }
       }
+      const migrated = migrateSaveFile(cloned);
       return enqueueByPid(pid, async () => {
-        await idbPutEmpire(cloned, activeMapIndex);
-        return cloned;
+        await idbPutEmpire(migrated, activeMapIndex);
+        return migrated;
       });
     },
 
@@ -728,7 +730,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
         return ((await res.json()) as { save: SaveFile }).save;
       }
 
-      const parsed = SaveFileSchema.parse(JSON.parse(rawJsonText));
+      const parsed = migrateSaveFile(JSON.parse(rawJsonText));
       if (!parsed.playerInfo.pid || parsed.playerInfo.pid === "0") {
         parsed.playerInfo.pid = `imp_${randomHex(6)}`;
       }
@@ -890,7 +892,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
       const others = (await idbGetAllEmpires()).filter((e) => e.pid !== pid);
       if (others.length > 0) {
         const pick = others[Math.floor(Math.random() * others.length)]!;
-        return SaveFileSchema.parse(pick.save);
+        return migrateSaveFile(pick.save);
       }
       return (await this.fetchMap("friend/AcidCaos")) ?? (await this.fetchMap("Arthur30"));
     },

@@ -273,6 +273,10 @@ export function computeResourcesFromSave(
     };
   }
   const { used: popUsed, max: popMax } = computeMapPopulation(activeMap, itemsById);
+  const rawMana =
+    save.privateState.mana === undefined || save.privateState.mana === null
+      ? 0
+      : Number(save.privateState.mana);
   return {
     resources: {
       coins: activeMap.coins,
@@ -280,7 +284,7 @@ export function computeResourcesFromSave(
       stone: activeMap.stone,
       food: activeMap.food,
       cash: save.playerInfo.cash ?? 0,
-      mana: Number(save.privateState.mana ?? 25),
+      mana: Number.isFinite(rawMana) ? rawMana : 0,
       level: activeMap.level,
       xp: activeMap.xp,
       population: popUsed,
@@ -341,7 +345,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   controlGroups: {},
   hoveredTile: null,
 
-  resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 0, mana: 25, level: 1, xp: 0, population: 0, maxPopulation: 10 },
+  resources: { coins: 0, wood: 0, stone: 0, food: 0, cash: 0, mana: 0, level: 1, xp: 0, population: 0, maxPopulation: 10 },
   expansions: [13],
   battleStatus: null,
   metrics: {
@@ -525,10 +529,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
 
       if (activeSave) {
-        // Ensure starting player has mana to try magic spells right away if unset
-        if (activeSave.privateState.mana === undefined) {
-          activeSave.privateState.mana = 30;
-        }
         get().setActiveSave(activeSave);
       }
 
