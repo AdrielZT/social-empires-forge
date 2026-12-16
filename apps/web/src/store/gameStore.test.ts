@@ -800,4 +800,17 @@ describe("@sef/web B3-06 — shop categories, newItem, pricing/blocking, and buy
     expect(controllerSrc).toMatch(/payWithCash\s*\?\s*"buy_cash"\s*:\s*"buy"/);
     expect(appSrc).toMatch(/setPlacingItemId\(item\.id,\s*payWithCash\)/);
   });
+
+  it("computes mana = 0 when privateState.mana is missing without mutating save in RAM (B3-07)", () => {
+    const legacySave = makeMultiMapSave();
+    delete legacySave.privateState.mana;
+
+    const computed = computeResourcesFromSave(legacySave, ITEMS_BY_ID, 0);
+    expect(computed.resources.mana).toBe(0);
+    expect(legacySave.privateState.mana).toBeUndefined();
+
+    const storeSrc = fs.readFileSync(path.join(WEB_SRC_DIR, "store/gameStore.ts"), "utf-8");
+    expect(storeSrc).not.toMatch(/activeSave\.privateState\.mana\s*=/);
+    expect(storeSrc).not.toMatch(/save\.privateState\.mana\s*\?\?\s*25/);
+  });
 });

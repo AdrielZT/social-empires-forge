@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { SaveFileSchema, type CommandBatchResponse, type SaveFile } from "@sef/shared-types";
+import { migrateSaveFile, type CommandBatchResponse, type SaveFile } from "@sef/shared-types";
 import { getActiveMap, resolveActiveMapIndex } from "@sef/engine-sim";
 
 const require = createRequire(import.meta.url);
@@ -85,7 +85,7 @@ export class SaveRepository {
       .get(pid) as { save_json: string } | undefined;
     if (!row) return null;
     try {
-      return SaveFileSchema.parse(JSON.parse(row.save_json));
+      return migrateSaveFile(JSON.parse(row.save_json));
     } catch {
       // Automatic fallback to newest valid backup (PR #48 resilience)
       return this.restoreLatestBackup(pid);
@@ -108,12 +108,13 @@ export class SaveRepository {
         cloned.playerInfo.default_map = resolvedIdx;
       }
     }
-    this.save(cloned, true, activeMapIndex);
-    return cloned;
+    const migrated = migrateSaveFile(cloned);
+    this.save(migrated, true, activeMapIndex);
+    return migrated;
   }
 
   importSave(rawSave: unknown, activeMapIndex?: number): SaveFile {
-    const parsed = SaveFileSchema.parse(rawSave);
+    const parsed = migrateSaveFile(rawSave);
     if (!parsed.playerInfo.pid || parsed.playerInfo.pid === "0") {
       parsed.playerInfo.pid = `imp_${crypto.randomBytes(6).toString("hex")}`;
     }
@@ -122,13 +123,14 @@ export class SaveRepository {
   }
 
   save(saveFile: SaveFile, forceBackup = false, activeMapIndex?: number): void {
-    const pid = String(saveFile.playerInfo.pid);
-    const activeMap = getActiveMap(saveFile, activeMapIndex);
+    const normalized = migrateSaveFile(saveFile);
+    const pid = String(normalized.playerInfo.pid);
+    const activeMap = getActiveMap(normalized, activeMapIndex);
     const level = activeMap?.level ?? 1;
     const coins = activeMap?.coins ?? 0;
-    const cash = saveFile.playerInfo.cash ?? 0;
+    const cash = normalized.playerInfo.cash ?? 0;
     const now = Math.floor(Date.now() / 1000);
-    const serialized = JSON.stringify(saveFile);
+    const serialized = JSON.stringify(normalized);
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -144,7 +146,7 @@ export class SaveRepository {
              save_json = excluded.save_json,
              updated_at = excluded.updated_at`
         )
-        .run(pid, saveFile.playerInfo.name, level, coins, cash, serialized, now);
+        .run(pid, normalized.playerInfo.name, level, coins, cash, serialized, now);
 
       const lastBackup = this.db
         .prepare("SELECT created_at FROM save_backups WHERE pid = ? ORDER BY created_at DESC LIMIT 1")
@@ -196,7 +198,7 @@ export class SaveRepository {
       .all(pid) as { save_json: string }[];
     for (const b of backups) {
       try {
-        const parsed = SaveFileSchema.parse(JSON.parse(b.save_json));
+        const parsed = migrateSaveFile(JSON.parse(b.save_json));
         this.save(parsed, false);
         return parsed;
       } catch {

@@ -134,16 +134,27 @@ const phpRecordAny = z
   .union([z.record(z.string(), z.unknown()), z.array(z.unknown()).transform(() => ({} as Record<string, unknown>))])
   .default({});
 
+export const CURRENT_SAVE_SCHEMA_VERSION = 1 as const;
+export const MAX_WAREHOUSED_UNITS_EXPANSION = 50_000;
+
 const warehousedUnitsField = z
   .union([
     z.array(z.number().int()),
-    z.record(z.string(), z.unknown()).transform((rec) => {
+    z.record(z.string(), z.unknown()).transform((rec, ctx) => {
       const out: number[] = [];
       for (const [k, v] of Object.entries(rec)) {
         const id = Number(k);
         const cnt = Number(v);
         if (Number.isInteger(id) && Number.isFinite(cnt) && cnt > 0) {
-          for (let i = 0; i < Math.min(cnt, 200); i++) out.push(id);
+          const count = Math.floor(cnt);
+          if (out.length + count > MAX_WAREHOUSED_UNITS_EXPANSION) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `warehousedUnits exceeds maximum supported expansion (${MAX_WAREHOUSED_UNITS_EXPANSION})`
+            });
+            return z.NEVER;
+          }
+          for (let i = 0; i < count; i++) out.push(id);
         }
       }
       return out;
@@ -180,6 +191,7 @@ export type MapState = z.infer<typeof MapStateSchema>;
 
 export const SaveFileSchema = z
   .object({
+    schemaVersion: z.number().int().min(1).max(CURRENT_SAVE_SCHEMA_VERSION).optional(),
     playerInfo: z
       .object({
         pid: z.union([z.string(), z.number()]).transform(String),
@@ -200,3 +212,92 @@ export const SaveFileSchema = z
   })
   .passthrough();
 export type SaveFile = z.infer<typeof SaveFileSchema>;
+export type MigratedSaveFile = SaveFile & { schemaVersion: number };
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function normalizePrivateStateMana(privateState: Record<string, unknown>): void {
+  const rawMana = privateState.mana;
+  if (rawMana === undefined || rawMana === null || rawMana === "") {
+    privateState.mana = 0;
+    return;
+  }
+  const n = Number(rawMana);
+  privateState.mana = Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+type SaveMigrationStep = (draft: Record<string, unknown>) => Record<string, unknown>;
+
+const SAVE_MIGRATIONS: Readonly<Record<number, SaveMigrationStep>> = {
+  0: (draft) => {
+    if (draft.privateState === undefined || Array.isArray(draft.privateState)) {
+      draft.privateState = {};
+    }
+    if (isPlainObject(draft.privateState)) {
+      const nextPrivateState = { ...draft.privateState };
+      normalizePrivateStateMana(nextPrivateState);
+      draft.privateState = nextPrivateState;
+    }
+    draft.schemaVersion = 1;
+    return draft;
+  }
+};
+
+export function migrateSaveFile(raw: unknown): MigratedSaveFile {
+  if (!isPlainObject(raw)) {
+    SaveFileSchema.parse(raw);
+    throw new Error("Invalid save file root");
+  }
+
+  const rawVersion = raw.schemaVersion;
+  let version: number;
+  if (rawVersion === undefined) {
+    version = 0;
+  } else if (typeof rawVersion !== "number" || !Number.isInteger(rawVersion) || rawVersion < 0) {
+    throw new Error(`Invalid save schemaVersion: ${String(rawVersion)}`);
+  } else if (rawVersion > CURRENT_SAVE_SCHEMA_VERSION) {
+    throw new Error(
+      `Unsupported save schemaVersion ${rawVersion} (max supported: ${CURRENT_SAVE_SCHEMA_VERSION})`
+    );
+  } else {
+    version = rawVersion;
+  }
+
+  let draft = structuredClone(raw);
+  while (version < CURRENT_SAVE_SCHEMA_VERSION) {
+    const step = SAVE_MIGRATIONS[version];
+    if (!step) {
+      throw new Error(`Missing save migration step from schemaVersion ${version}`);
+    }
+    draft = step(draft);
+    version += 1;
+  }
+
+  if (draft.privateState === undefined || Array.isArray(draft.privateState)) {
+    draft.privateState = {};
+  }
+  if (isPlainObject(draft.privateState)) {
+    normalizePrivateStateMana(draft.privateState);
+  }
+
+  const parsed = SaveFileSchema.parse(draft);
+  return {
+    ...parsed,
+    schemaVersion: CURRENT_SAVE_SCHEMA_VERSION
+  };
+}
+
+export function safeMigrateSaveFile(
+  raw: unknown
+): { success: true; data: MigratedSaveFile } | { success: false; error: Error } {
+  try {
+    return { success: true, data: migrateSaveFile(raw) };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err : new Error(String(err))
+    };
+  }
+}

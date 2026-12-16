@@ -803,3 +803,74 @@ describe("@sef/web gameApi — shop categories loading (B3-06)", () => {
     expect(missingBundle.categories).toEqual({});
   });
 });
+
+describe("@sef/web gameApi — save schema versioning & migration (B3-07)", () => {
+  it("migrates legacy v0 IndexedDB records (missing schemaVersion/mana, >200 warehousedUnits) and rejects future schemaVersion on import", async () => {
+    const legacySaveRaw = makeTestSave("emp_legacy_mig");
+    delete (legacySaveRaw as Record<string, unknown>).schemaVersion;
+    delete legacySaveRaw.privateState.mana;
+    (legacySaveRaw.maps[0] as Record<string, unknown>).warehousedUnits = { "508": 250 };
+
+    const fakeIdb = new FakeIndexedDB({
+      initialVersion: 2,
+      initialStores: {
+        empires: {
+          keyPath: "pid",
+          rows: [
+            {
+              pid: "emp_legacy_mig",
+              name: legacySaveRaw.playerInfo.name,
+              level: 2,
+              coins: 5000,
+              cash: 50,
+              updatedAt: 500,
+              save: legacySaveRaw
+            }
+          ]
+        },
+        empires_backup: {
+          keyPath: "pid",
+          rows: []
+        },
+        packets: {
+          keyPath: "key",
+          rows: []
+        }
+      }
+    });
+
+    const api = createGameApi({
+      staticMode: true,
+      indexedDB: fakeIdb.factory,
+      localStorage: new FakeStorage(),
+      fetchImpl: makeFakeFetch(makeTestSave())
+    });
+
+    const loaded = await api.loadSave("emp_legacy_mig");
+    expect(loaded).not.toBeNull();
+    expect(loaded!.schemaVersion).toBe(1);
+    expect(loaded!.privateState.mana).toBe(0);
+    expect(loaded!.maps[0]!.warehousedUnits).toHaveLength(250);
+    expect(loaded!.maps[0]!.warehousedUnits.every((id) => id === 508)).toBe(true);
+
+    const imported = await api.importSave(JSON.stringify(legacySaveRaw));
+    expect(imported).not.toBeNull();
+    expect(imported!.schemaVersion).toBe(1);
+    expect(imported!.privateState.mana).toBe(0);
+    expect(imported!.maps[0]!.warehousedUnits).toHaveLength(250);
+
+    const primaryStored = fakeIdb.getRawRecord("empires", "emp_legacy_mig") as { save?: SaveFile } | undefined;
+    const backupStored = fakeIdb.getRawRecord("empires_backup", "emp_legacy_mig") as { save?: SaveFile } | undefined;
+    expect(primaryStored?.save?.schemaVersion).toBe(1);
+    expect(backupStored?.save?.schemaVersion).toBe(1);
+
+    await expect(
+      api.importSave(
+        JSON.stringify({
+          ...makeTestSave("emp_future"),
+          schemaVersion: 99
+        })
+      )
+    ).rejects.toThrow(/schemaVersion/i);
+  });
+});

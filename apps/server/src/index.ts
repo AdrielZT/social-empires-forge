@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   CommandBatchRequestSchema,
-  SaveFileSchema,
+  migrateSaveFile,
   type CommandBatchResponse,
   type GameItem,
   type GoalDef,
@@ -119,7 +119,7 @@ export async function createServer(options: ServerOptions = {}): Promise<Fastify
   const getInitialTemplate = (): SaveFile => {
     const raw = readJsonSafe(path.join(mapsDir, "initial1407.json"));
     if (!raw) throw new Error("Missing compiled initial1407.json template");
-    return SaveFileSchema.parse(raw);
+    return migrateSaveFile(raw);
   };
 
   const EMPTY_PNG = Buffer.from(
