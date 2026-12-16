@@ -59,6 +59,7 @@ export function App() {
   const specialInteriorTarget = useGameStore((s) => s.specialInteriorTarget);
   const expandModalExpId = useGameStore((s) => s.expandModalExpId);
   const placingItemId = useGameStore((s) => s.placingItemId);
+  const placingItemPayWithCash = useGameStore((s) => s.placingItemPayWithCash);
   const placingStoredItemId = useGameStore((s) => s.placingStoredItemId);
   const movingEntityUid = useGameStore((s) => s.movingEntityUid);
   const castingMagicId = useGameStore((s) => s.castingMagicId);
@@ -405,9 +406,13 @@ export function App() {
                 ? es
                   ? `Colocando del almacén: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
                   : `Placing from storage: ${placingDef.name} (left-click place, right-click or Esc cancels)`
-                : es
-                  ? `Colocando: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
-                  : `Placing: ${placingDef.name} (left-click place, right-click or Esc cancels)`
+                : placingItemPayWithCash
+                  ? es
+                    ? `Comprando con Cash: ${placingDef.name} (${placingDef.costUnitCash} Cash) (clic izq. coloca, clic der. o Esc cancela)`
+                    : `Buying with Cash: ${placingDef.name} (${placingDef.costUnitCash} Cash) (left-click place, right-click or Esc cancels)`
+                  : es
+                    ? `Colocando: ${placingDef.name} (clic izq. coloca, clic der. o Esc cancela)`
+                    : `Placing: ${placingDef.name} (left-click place, right-click or Esc cancels)`
               : movingEntityUid !== null
                 ? es
                   ? "Modo Mover: haz clic en la nueva posición (Esc cancela)"
@@ -835,9 +840,9 @@ export function App() {
       {/* Modals */}
       {activeModal === "shop" && (
         <ShopModal
-          onSelectPlace={(item) => {
+          onSelectPlace={(item, payWithCash = false) => {
             clickSfx();
-            setPlacingItemId(item.id);
+            setPlacingItemId(item.id, payWithCash);
           }}
           onUnlockEarly={(item, cashCost) => {
             clickSfx();

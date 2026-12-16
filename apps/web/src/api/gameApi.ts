@@ -50,6 +50,20 @@ export interface ExpansionPriceEntry {
   level?: number | string;
 }
 
+export interface ShopSubcategoryDef {
+  id: number;
+  name: string;
+  parent: number;
+}
+
+export interface ShopCategoryDef {
+  id?: number;
+  name?: string;
+  sub: ShopSubcategoryDef[];
+}
+
+export type ShopCategoriesMap = Record<string, ShopCategoryDef>;
+
 export interface CatalogBundle {
   items: GameItem[];
   magics: MagicSpellDef[];
@@ -60,6 +74,7 @@ export interface CatalogBundle {
   behaviors: Record<string, UnitBehaviorProfile>;
   maps: ApiMapListEntry[];
   collections: Record<string, unknown>;
+  categories: ShopCategoriesMap;
   localizationEn: Record<string, string>;
   localizationEs: Record<string, string>;
   saves: ApiSavedEmpireSummary[];
@@ -530,6 +545,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
           behaviorsRes,
           mapsRes,
           colRes,
+          catRes,
           locEnRes,
           locEsRes,
           savesRes
@@ -543,6 +559,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
           fetchFn("/api/game-data/behaviors"),
           fetchFn("/api/maps"),
           fetchFn("/api/game-data/collections"),
+          fetchFn("/api/game-data/categories"),
           fetchFn("/api/game-data/localization/en"),
           fetchFn("/api/game-data/localization/es"),
           fetchFn("/api/saves"),
@@ -559,6 +576,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
         const behaviors = behaviorsRes.ok ? ((await behaviorsRes.json()) as Record<string, UnitBehaviorProfile>) : {};
         const mapsData = mapsRes.ok ? ((await mapsRes.json()) as { maps: ApiMapListEntry[] }) : { maps: [] };
         const collections = colRes.ok ? ((await colRes.json()) as Record<string, unknown>) : {};
+        const categories = catRes.ok ? ((await catRes.json()) as ShopCategoriesMap) : {};
         const localizationEn = locEnRes.ok ? ((await locEnRes.json()) as Record<string, string>) : {};
         const localizationEs = locEsRes.ok ? ((await locEsRes.json()) as Record<string, string>) : {};
         const savesData = savesRes.ok ? ((await savesRes.json()) as { players: ApiSavedEmpireSummary[] }) : { players: [] };
@@ -573,6 +591,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
           behaviors,
           maps: mapsData.maps,
           collections,
+          categories,
           localizationEn,
           localizationEs,
           saves: savesData.players
@@ -586,6 +605,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
         behaviors,
         mapsPayload,
         collections,
+        categories,
         localizationEn,
         localizationEs,
         levels,
@@ -600,6 +620,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
         fetchJsonOptional<Record<string, UnitBehaviorProfile>>(dataUrl("unit_behaviors.json"), {}),
         fetchJsonOptional<{ maps: ApiMapListEntry[] }>(dataUrl("maps-index.json"), { maps: [] }),
         fetchJsonOptional<Record<string, unknown>>(dataUrl("collections.json"), {}),
+        fetchJsonOptional<ShopCategoriesMap>(dataUrl("categories.json"), {}),
         fetchJsonOptional<Record<string, string>>(dataUrl("localization_en.json"), {}),
         fetchJsonOptional<Record<string, string>>(dataUrl("localization_es.json"), {}),
         fetchJsonOptional<LevelDef[]>(dataUrl("levels.json"), []),
@@ -634,6 +655,7 @@ export function createGameApi(options?: CreateGameApiOptions) {
         behaviors,
         maps: mapsPayload.maps,
         collections,
+        categories,
         localizationEn,
         localizationEs,
         saves: storedEmpires.map(toSummary)

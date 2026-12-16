@@ -1082,13 +1082,18 @@ export class GameController {
     }
   }
 
-  async buyAndPlace(itemId: number, tx: number, ty: number): Promise<void> {
+  async buyAndPlace(itemId: number, tx: number, ty: number, payWithCash = false): Promise<void> {
     const store = useGameStore.getState();
     const def = store.itemsById.get(itemId);
     if (!def) return;
-    const ok = await this.sendCommands([{ cmd: "buy", args: [itemId, tx, ty, 0] }]);
+    const orientation = def.type === "u" ? 4 : 0;
+    const cmd = payWithCash ? "buy_cash" : "buy";
+    const ok = await this.sendCommands([{ cmd, args: [itemId, tx, ty, orientation] }]);
     if (ok && this.battle && store.playMode === "village") {
-      this.battle.spawnFromItem(itemId, tx, ty, "player", def.type === "u" ? 4 : 0);
+      const ent = this.battle.spawnFromItem(itemId, tx, ty, "player", orientation);
+      if (ent && ent.type === "u") {
+        this.battle.setUnitsStance([ent.uid], isVillagerEntity(ent) ? "stand" : "defensive");
+      }
       this.renderer.spawnFloatingText(tx, ty, `+${def.xp} XP`, 0x38bdf8);
       store.setPlacingItemId(null);
       this.renderer.setPlacementPreview(null);
@@ -1790,7 +1795,7 @@ export class GameController {
         this.notify(store.locale === "es" ? "Terreno bloqueado o fuera de tu imperio" : "Blocked or outside owned land");
         return;
       }
-      await this.buyAndPlace(def.id, tx, ty);
+      await this.buyAndPlace(def.id, tx, ty, store.placingItemPayWithCash);
       return;
     }
 

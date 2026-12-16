@@ -129,6 +129,14 @@ function makeFakeFetch(templateSave: SaveFile, items: GameItem[] = [makeTestItem
     if (url.endsWith("thumbs-index.json")) {
       return new Response(JSON.stringify({ version: "1.4.07", thumbs: {}, spriteFallbacks: [] }), { status: 200 });
     }
+    if (url.endsWith("categories.json")) {
+      return new Response(
+        JSON.stringify({
+          "1": { id: 1, name: "Village", sub: [{ id: 11, name: "Houses", parent: 1 }] }
+        }),
+        { status: 200 }
+      );
+    }
     if (url.endsWith("magics.json") || url.endsWith("goals.json") || url.endsWith("expansion_prices.json")) {
       return new Response(JSON.stringify([]), { status: 200 });
     }
@@ -708,5 +716,90 @@ describe("@sef/web gameApi — static IndexedDB queue, validation, and backup pa
     expect(worldMapSrc).toMatch(/input\.value\s*=\s*""/);
     expect(worldMapSrc).not.toMatch(/\/\/\s*Invalid save file/);
     expect(appSrc).toMatch(/\{\/\*\s*Toast Notification\s*\*\/\}[\s\S]*z-\[60\]/);
+  });
+});
+
+describe("@sef/web gameApi — shop categories loading (B3-06)", () => {
+  it("loads categories.json in static mode, /api/game-data/categories in server mode, and falls back to {} on 404", async () => {
+    const sampleCategories = {
+      "1": { id: 1, name: "Village", sub: [{ id: 11, name: "Houses", parent: 1 }] },
+      "2": { id: 2, name: "Defense", sub: [{ id: 21, name: "Turrets", parent: 2 }] }
+    };
+    const baseSave = makeTestSave("emp_cats_1");
+
+    const staticUrls: string[] = [];
+    const staticApi = createGameApi({
+      staticMode: true,
+      indexedDB: null,
+      localStorage: new FakeStorage(),
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        staticUrls.push(url);
+        if (url.endsWith("categories.json")) {
+          return new Response(JSON.stringify(sampleCategories), { status: 200 });
+        }
+        return makeFakeFetch(baseSave)(input);
+      }) as typeof fetch
+    });
+    const staticBundle = await staticApi.fetchCatalogBundle();
+    expect(staticUrls.some((u) => u.endsWith("categories.json"))).toBe(true);
+    expect(staticBundle.categories).toEqual(sampleCategories);
+
+    const serverUrls: string[] = [];
+    const serverApi = createGameApi({
+      staticMode: false,
+      indexedDB: null,
+      localStorage: new FakeStorage(),
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        serverUrls.push(url);
+        if (url === "/api/game-data/items") {
+          return new Response(JSON.stringify([makeTestItem(1)]), { status: 200 });
+        }
+        if (url === "/api/game-data/categories") {
+          return new Response(JSON.stringify(sampleCategories), { status: 200 });
+        }
+        if (url === "/api/maps") {
+          return new Response(JSON.stringify({ maps: [] }), { status: 200 });
+        }
+        if (url === "/api/saves") {
+          return new Response(JSON.stringify({ players: [] }), { status: 200 });
+        }
+        if (url === "/assets/thumbs-index.json") {
+          return new Response(JSON.stringify({ version: "1.4.07", thumbs: {}, spriteFallbacks: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof fetch
+    });
+    const serverBundle = await serverApi.fetchCatalogBundle();
+    expect(serverUrls).toContain("/api/game-data/categories");
+    expect(serverBundle.categories).toEqual(sampleCategories);
+
+    const missingApi = createGameApi({
+      staticMode: false,
+      indexedDB: null,
+      localStorage: new FakeStorage(),
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/game-data/items") {
+          return new Response(JSON.stringify([makeTestItem(1)]), { status: 200 });
+        }
+        if (url === "/api/game-data/categories") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (url === "/api/maps") {
+          return new Response(JSON.stringify({ maps: [] }), { status: 200 });
+        }
+        if (url === "/api/saves") {
+          return new Response(JSON.stringify({ players: [] }), { status: 200 });
+        }
+        if (url === "/assets/thumbs-index.json") {
+          return new Response(JSON.stringify({ version: "1.4.07", thumbs: {}, spriteFallbacks: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof fetch
+    });
+    const missingBundle = await missingApi.fetchCatalogBundle();
+    expect(missingBundle.categories).toEqual({});
   });
 });
