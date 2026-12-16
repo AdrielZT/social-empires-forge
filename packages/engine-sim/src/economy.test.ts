@@ -2,20 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { GameItem, MapState, SaveFile } from "@sef/shared-types";
+import type { GameItem, GoalDef, MagicSpellDef, MapState, SaveFile } from "@sef/shared-types";
 import {
   BLACKSMITH_DISCOUNT_SUBCATS,
   BUILDING_BLACKSMITH_IDS,
   BUILDING_UNIVERSITY_IDS,
+  DAILY_BONUS_COOLDOWN_SEC,
   SUBCAT_BUILDING_TOWNHALL,
+  TREASURE_COOLDOWN_SEC,
   UNIVERSITY_DISCOUNT_SUBCATS,
   applyCommand,
   computeEffectiveItemCost,
   computeMapPopulation,
+  computeMarketTradeGold,
   countOwnedHouses,
   countOwnedItemInstances,
   getTownHallHouseLimit,
   isPlayerOwnedItem,
+  resolveDailyBonusConfig,
+  resolveMarketConfig,
   type CommandExecutionContext
 } from "./index.js";
 
@@ -1063,4 +1068,398 @@ describe("B3-04: Uniform ctx.adminMode semantics across applyCommand", () => {
     expect(save.maps[1]!.items).toHaveLength(3);
   });
 });
+
+describe("B3-05: Authoritative market, win_bonus, unqueue_unit, and command exploit guards", () => {
+  it("resolves market globals, steps multi-lot trades along the curve, validates args, and resets per period per map", () => {
+    const customGlobals = {
+      MARKET_BASE_COSTS: { w: 200, s: 300, f: 120 },
+      MARKET_INCREMENT: 0.1,
+      MARKET_SELL_PERCENTAGE: 0.5,
+      MARKET_MAX_INCREMENTS: 3,
+      MARKET_MAX_DECREMENTS: 2,
+      MARKET_PERIOD_HOURS: 10
+    };
+
+    const cfg = resolveMarketConfig(customGlobals);
+    expect(cfg).toEqual({
+      baseCosts: { w: 200, s: 300, f: 120 },
+      increment: 0.1,
+      sellPercentage: 0.5,
+      maxIncrements: 3,
+      maxDecrements: 2,
+      periodHours: 10
+    });
+    expect(resolveMarketConfig({ MARKET_SELL_PERCENTAGE: 2, MARKET_PERIOD_HOURS: -5 }).sellPercentage).toBe(0.75);
+    expect(computeMarketTradeGold("w", 0, 3, "buy", cfg)).toEqual({ totalGold: 662, nextSteps: 3 });
+    expect(computeMarketTradeGold("s", 0, 2, "sell", cfg)).toEqual({ totalGold: 286, nextSteps: -2 });
+
+    const ctx = makeCtx([], { globals: customGlobals, nowSec: 10_000 });
+    const save = makeSave(
+      { coins: 10_000, wood: 500, stone: 500 },
+      [makeMap(1, { coins: 10_000, wood: 500, stone: 500 })]
+    );
+
+    // Invalid args rejected without mutating state
+    for (const badArgs of [
+      ["g", "buy", 100],
+      ["w", "hack", 100],
+      ["w", undefined, 100],
+      ["w", "buy", 50],
+      ["w", "buy", 150],
+      ["w", "buy", 0],
+      ["w", "buy", -100],
+      ["w", "buy", 100.5],
+      ["w", "buy", 200_000],
+      ["w", "buy", "abc"]
+    ]) {
+      const badRes = applyCommand(save, { cmd: "market_trade_resource", args: badArgs }, ctx);
+      expect(badRes.ok).toBe(false);
+    }
+    expect(save.maps[0]!.coins).toBe(10_000);
+    expect(save.maps[0]!.resourcesTraded).toEqual({});
+
+    // Multi-lot buy steps along exponential curve (200 + 220 + 242 = 662) and clamps at maxIncrements=3
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["w", "buy", 300] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(10_000 - 662);
+    expect(save.maps[0]!.wood).toBe(800);
+    expect(save.maps[0]!.resourcesTraded.w).toBe(3);
+    expect((save.maps[0] as Record<string, unknown>).timestampLastTrade).toBe(10_000);
+    expect((save.maps[0] as Record<string, unknown>).numTradesDone).toBe(3);
+
+    // Next 2 lots stay clamped at step 3 (266 + 266 = 532)
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["w", "buy", 200] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(10_000 - 662 - 532);
+    expect(save.maps[0]!.resourcesTraded.w).toBe(3);
+
+    // Multi-lot sell of stone steps down (150 + 136 = 286)
+    expect(applyCommand(save, { cmd: "trade_resource_b", args: ["s", "sell", 200] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.stone).toBe(300);
+    expect(save.maps[0]!.coins).toBe(10_000 - 662 - 532 + 286);
+    expect(save.maps[0]!.resourcesTraded.s).toBe(-2);
+
+    // Before 10h period expires (9h 59m 59s), steps remain active
+    const beforeResetCtx = makeCtx([], { globals: customGlobals, nowSec: 10_000 + 36_000 - 1 });
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, beforeResetCtx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(10_000 - 662 - 532 + 286 - 266);
+
+    // At exactly 10h period boundary, resourcesTraded (including stone) & numTradesDone reset cleanly
+    const afterResetCtx = makeCtx([], { globals: customGlobals, nowSec: 10_000 + 36_000 });
+    const coinsBeforeResetBuy = save.maps[0]!.coins;
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["w", "buy", 100] }, afterResetCtx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(coinsBeforeResetBuy - 200);
+    expect(save.maps[0]!.resourcesTraded).toEqual({ w: 1 });
+    expect((save.maps[0] as Record<string, unknown>).numTradesDone).toBe(1);
+    expect((save.maps[0] as Record<string, unknown>).timestampLastTrade).toBe(46_000);
+
+    // Multimap isolation: map 1 remains untouched by map 0 trades and trades independently
+    expect(save.maps[1]!.coins).toBe(10_000);
+    expect(save.maps[1]!.resourcesTraded).toEqual({});
+    expect(applyCommand(save, { cmd: "market_trade_resource", args: ["f", "buy", 100] }, afterResetCtx, 1).ok).toBe(true);
+    expect(save.maps[1]!.coins).toBe(9880);
+    expect(save.maps[1]!.resourcesTraded).toEqual({ f: 1 });
+    expect(save.maps[0]!.resourcesTraded).toEqual({ w: 1 });
+  });
+
+  it("enforces 24h cooldown and canonical DAILY_BONUS_CONFIG on win_bonus while ignoring forged args", () => {
+    const rawGlobals = JSON.parse(fs.readFileSync(path.join(GAME_DATA_DIR, "globals.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const bonusCfg = resolveDailyBonusConfig(rawGlobals);
+    expect(bonusCfg.entries).toHaveLength(5);
+    expect(bonusCfg.heroes.length).toBeGreaterThan(0);
+
+    const save = makeSave({ coins: 1000 }, [makeMap(1, { coins: 500 })]);
+    save.playerInfo.cash = 10;
+    save.privateState = { timestampLastBonus: 0, bonusNextId: 0 };
+
+    // Day 0 (+250 gold, ignoring forged [99999, 500])
+    expect(applyCommand(save, { cmd: "win_bonus", args: [99999, 500] }, makeCtx([], { globals: rawGlobals, nowSec: 10_000 })).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(1250);
+    expect(save.playerInfo.cash).toBe(10);
+    expect(save.privateState.bonusNextId).toBe(1);
+    expect(save.privateState.timestampLastBonus).toBe(10_000);
+
+    // 1 second before 24h cooldown ends -> rejected
+    const tooEarly = applyCommand(
+      save,
+      { cmd: "win_bonus", args: [99999, 500] },
+      makeCtx([], { globals: rawGlobals, nowSec: 10_000 + DAILY_BONUS_COOLDOWN_SEC - 1 })
+    );
+    expect(tooEarly.ok).toBe(false);
+    expect(tooEarly.error).toContain("cooldown");
+    expect(save.maps[0]!.coins).toBe(1250);
+    expect(save.privateState.bonusNextId).toBe(1);
+
+    // Day 1 (hero in store), Day 2 (+1 cash), Day 3 (hero in store), Day 4 (+3 cash, wraps to 0)
+    const tDay1 = 10_000 + DAILY_BONUS_COOLDOWN_SEC;
+    expect(applyCommand(save, { cmd: "win_bonus", args: [] }, makeCtx([], { globals: rawGlobals, nowSec: tDay1 })).ok).toBe(true);
+    const day1StoredHeroes = Object.entries(save.maps[0]!.store).reduce((acc, [id, cnt]) => {
+      expect(bonusCfg.heroes).toContain(Number(id));
+      return acc + cnt;
+    }, 0);
+    expect(day1StoredHeroes).toBe(1);
+    expect(save.privateState.bonusNextId).toBe(2);
+
+    const tDay2 = tDay1 + DAILY_BONUS_COOLDOWN_SEC;
+    expect(applyCommand(save, { cmd: "win_bonus", args: [] }, makeCtx([], { globals: rawGlobals, nowSec: tDay2 })).ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(11);
+    expect(save.privateState.bonusNextId).toBe(3);
+
+    const tDay3 = tDay2 + DAILY_BONUS_COOLDOWN_SEC;
+    expect(applyCommand(save, { cmd: "win_bonus", args: [] }, makeCtx([], { globals: rawGlobals, nowSec: tDay3 }), 1).ok).toBe(true);
+    expect(Object.values(save.maps[1]!.store).reduce((a, b) => a + b, 0)).toBe(1);
+    expect(Object.values(save.maps[0]!.store).reduce((a, b) => a + b, 0)).toBe(1);
+    expect(save.privateState.bonusNextId).toBe(4);
+
+    const tDay4 = tDay3 + DAILY_BONUS_COOLDOWN_SEC;
+    expect(applyCommand(save, { cmd: "win_bonus", args: [] }, makeCtx([], { globals: rawGlobals, nowSec: tDay4 })).ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(14);
+    expect(save.privateState.bonusNextId).toBe(0);
+
+    // Admin Mode bypasses 24h cooldown and awards canonical Day 0 (+250g)
+    expect(
+      applyCommand(save, { cmd: "win_bonus", args: [9999, 99] }, makeCtx([], { globals: rawGlobals, nowSec: tDay4 + 1, adminMode: true })).ok
+    ).toBe(true);
+    expect(save.maps[0]!.coins).toBe(1500);
+    expect(save.playerInfo.cash).toBe(14);
+  });
+
+  it("refunds discounted cost + training food on unqueue_unit, updates queueStart, and avoids adminMode printing", () => {
+    const blacksmith = makeItem({ id: 22, name: "Blacksmith", type: "b", subcatFunctional: 131 });
+    const university = makeItem({ id: 25, name: "University", type: "b", subcatFunctional: 134 });
+    const barracks = makeItem({ id: 28, name: "Barracks", type: "b", subcatFunctional: 311 });
+    const footman = makeItem({ id: 509, name: "Spearman", type: "u", cost: 100, costType: "g", subcatFunctional: 78, population: 1 });
+    const catapult = makeItem({ id: 521, name: "Catapult", type: "u", cost: 200, costType: "w", subcatFunctional: 81, population: 2 });
+
+    const ctx = makeCtx([blacksmith, university, barracks, footman, catapult], { nowSec: 1000 });
+    const save = makeSave(
+      {
+        coins: 1000,
+        wood: 1000,
+        food: 1000,
+        items: [
+          [22, 44, 44, 0, 0, 0, [], {}],
+          [25, 46, 46, 0, 0, 0, [], {}],
+          [28, 48, 48, 0, 0, 0, [], {}]
+        ]
+      },
+      [
+        makeMap(1, {
+          coins: 500,
+          wood: 500,
+          food: 500,
+          items: [[28, 48, 48, 0, 0, 0, [], {}]]
+        })
+      ]
+    );
+
+    // Queue footman (90g + 25f) and catapult (180w + 50f)
+    expect(applyCommand(save, { cmd: "push_queue_unit", args: [48, 48, 28, 509] }, ctx).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "push_queue_unit", args: [48, 48, 28, 521] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(910);
+    expect(save.maps[0]!.wood).toBe(820);
+    expect(save.maps[0]!.food).toBe(925);
+    expect(save.maps[0]!.items[2]![7].queueStart).toBe(1000);
+
+    // Invalid indices rejected
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, -1] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 2] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 0.5] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, "bad"] }, ctx).ok).toBe(false);
+
+    // Unqueue index 0 (footman) at t=1500 -> refunds exact 90g + 25f and advances queueStart
+    const ctxLater = makeCtx([blacksmith, university, barracks, footman, catapult], { nowSec: 1500 });
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 0] }, ctxLater).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(1000);
+    expect(save.maps[0]!.food).toBe(950);
+    expect(save.maps[0]!.items[2]![7].queueStart).toBe(1500);
+
+    // Unqueue remaining catapult -> refunds 180w + 50f and resets queueStart=0
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 0] }, ctxLater).ok).toBe(true);
+    expect(save.maps[0]!.wood).toBe(1000);
+    expect(save.maps[0]!.food).toBe(1000);
+    expect(save.maps[0]!.items[2]![7].queueStart).toBe(0);
+
+    // Admin Mode push + unqueue prints 0 resources
+    const adminCtx = makeCtx([blacksmith, university, barracks, footman, catapult], { nowSec: 1600, adminMode: true });
+    expect(applyCommand(save, { cmd: "push_queue_unit", args: [48, 48, 28, 509] }, adminCtx).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 0] }, adminCtx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(1000);
+    expect(save.maps[0]!.food).toBe(1000);
+
+    // Multimap isolation on map 1
+    expect(applyCommand(save, { cmd: "push_queue_unit", args: [48, 48, 28, 509] }, ctx, 1).ok).toBe(true);
+    expect(save.maps[1]!.coins).toBe(400);
+    expect(save.maps[1]!.food).toBe(475);
+    expect(applyCommand(save, { cmd: "unqueue_unit", args: [48, 48, 28, 0] }, ctx, 1).ok).toBe(true);
+    expect(save.maps[1]!.coins).toBe(500);
+    expect(save.maps[1]!.food).toBe(500);
+    expect(save.maps[0]!.coins).toBe(1000);
+  });
+
+  it("closes arbitrary args exploits in magic, resurrection, goals, building unlock, producers, queues, and external rewards", () => {
+    const spell: MagicSpellDef = {
+      id: 2,
+      name: "Fire Havoc",
+      mana: 5,
+      description: "Fire",
+      minLevel: 1,
+      imgName: "magic_fire",
+      unlockCostCash: 35,
+      unlockCostGold: 1000,
+      cooldown: 0
+    };
+    const goal: GoalDef = {
+      id: 7,
+      types: "built_subcatfunc",
+      reward: 12,
+      title: "Build",
+      description: "Build",
+      orders: 1,
+      instructions: "",
+      minLevel: 1,
+      image: "none",
+      characters: "none",
+      params: {}
+    };
+    const noneGoal: GoalDef = {
+      id: 1,
+      types: "none",
+      reward: 0,
+      title: "none",
+      description: "none",
+      orders: 0,
+      instructions: "",
+      minLevel: 1,
+      image: "none",
+      characters: "none",
+      params: {}
+    };
+    const hero = makeItem({ id: 533, name: "Warrior Princess", type: "u", potion: 2, cost: 300 });
+    const castle = makeItem({ id: 99, name: "Castle", type: "b", minLevel: 12, cost: 5000 });
+    const house = makeItem({ id: 1, name: "House", type: "b", subcatFunctional: 111, collect: 25, collectType: "g", cost: 30 });
+    const goldMine = makeItem({ id: 13, name: "Gold Mine I", type: "b", subcatFunctional: 124, collect: 100, collectType: "g" });
+    const barracks = makeItem({ id: 28, name: "Barracks", type: "b", subcatFunctional: 311 });
+
+    const ctx = makeCtx([hero, castle, house, goldMine, barracks], {
+      magicsById: new Map([[spell.id, spell]]),
+      goalsById: new Map([
+        [goal.id, goal],
+        [noneGoal.id, noneGoal]
+      ]),
+      globals: {
+        FOOD_PER_GOLD_INTRAINING: 0.25,
+        RESURRECT_COST_MULT: 500,
+        MAX_GOLD_QUEST: 25000,
+        MAX_GOLD_GOD_QUEST: 35000,
+        MAX_XP_QUEST: 7500,
+        MAX_XP_GOD_QUEST: 8500,
+        MAX_GOLD_ASSAULT: 20000,
+        SURVIVAL_UNLOCK_MAP_CASH: [0, 0, 0, 20, 30],
+        QUESTS_MIN_LEVELS: { "100000046": 40 }
+      },
+      nowSec: 20_000
+    });
+
+    const save = makeSave({
+      level: 10,
+      coins: 5000,
+      xp: 0,
+      items: [
+        [1, 45, 45, 0, 0, 0, [], {}],
+        [13, 47, 47, 0, 0, 0, [500], {}],
+        [28, 49, 49, 0, 0, 0, [], {}]
+      ]
+    });
+    save.playerInfo.cash = 50;
+    save.privateState = { mana: 20, potion: 1, deadHeroes: { "533": 1 } };
+
+    // buy_magic & use_magic ignore forged 0/negative args and enforce catalog costs
+    expect(applyCommand(save, { cmd: "buy_magic", args: [999, 0, "g"] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "buy_magic", args: [2, 0, "w"] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "buy_magic", args: [2, 0, "g"] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(4000); // real unlockCostGold=1000, not forged 0
+    expect(applyCommand(save, { cmd: "use_magic", args: [2, 0] }, ctx).ok).toBe(true);
+    expect(save.privateState.mana).toBe(15); // real mana=5, not forged 0
+
+    // Without magicsById, non-positive fallback args are rejected in User Mode
+    const noMagicCtx = makeCtx([hero]);
+    expect(applyCommand(save, { cmd: "buy_magic", args: [2, 0, "g"] }, noMagicCtx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "use_magic", args: [2, 0] }, noMagicCtx).ok).toBe(false);
+
+    // resurrect_hero: refuses non-dead unit, refuses insufficient potions (needs 2), ignores forged 1g cost
+    expect(applyCommand(save, { cmd: "resurrect_hero", args: [508, 50, 50, "0", 1] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "resurrect_hero", args: [533, 50, 50, "1", 1] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "resurrect_hero", args: [533, 50, 50, "0", 1] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(3000); // potion(2) * 500 = 1000g, not forged 1g
+    expect((save.privateState.deadHeroes as Record<string, number>)["533"]).toBeUndefined();
+
+    // reward_goal: rejects unknown/none goals, ignores forged gold/xp, rejects duplicate reward
+    expect(applyCommand(save, { cmd: "reward_goal", args: [999, 999999, 999999] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "reward_goal", args: [1, 999999, 999999] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "reward_goal", args: [7, 999999, 999999] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(3012);
+    expect(save.maps[0]!.xp).toBe(12);
+    expect(applyCommand(save, { cmd: "reward_goal", args: [7, 999999, 999999] }, ctx).ok).toBe(false);
+
+    // unlock_building: rejects unknown building and ignores forged 0 cash cost (ceil(12/3)=4)
+    expect(applyCommand(save, { cmd: "unlock_building", args: [99999, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "unlock_building", args: [99, 0] }, ctx).ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(46);
+
+    // collect_new: rejects uncollectable, rejects unactivated variable producer, ignores forged args[3] multiplier
+    expect(applyCommand(save, { cmd: "collect_new", args: [49, 49, 28, 4] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "collect_new", args: [47, 47, 13, 4] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "activate", args: [47, 47, 13, 1] }, ctx).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "collect_new", args: [47, 47, 13, 4] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(3012 + 50); // cp=1 => 0.5x of 100, NOT forged 4 => 3.0x
+    expect(applyCommand(save, { cmd: "collect_new", args: [45, 45, 1, 4] }, ctx).ok).toBe(true);
+    expect(save.maps[0]!.coins).toBe(3062 + 25); // fixed 25g, NOT forged 4 => 3.0x
+
+    // speed_up_queue: rejects empty queue and invalid costs
+    expect(applyCommand(save, { cmd: "speed_up_queue", args: [49, 49, 28, 1] }, ctx).ok).toBe(false);
+    save.maps[0]!.items[2]![7].queue = [533];
+    expect(applyCommand(save, { cmd: "speed_up_queue", args: [49, 49, 28, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "speed_up_queue", args: [49, 49, 28, -3] }, ctx).ok).toBe(false);
+
+    // collect_treasure: 0 skip allowed anytime; >0 bounded and gated by 4h cooldown
+    expect(applyCommand(save, { cmd: "collect_treasure", args: [30000] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "collect_treasure", args: [500] }, ctx).ok).toBe(true);
+    expect(applyCommand(save, { cmd: "collect_treasure", args: [500] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "collect_treasure", args: [0] }, ctx).ok).toBe(true);
+    const afterTreasureCd = makeCtx([hero], { globals: ctx.globals, nowSec: 20_000 + TREASURE_COOLDOWN_SEC });
+    expect(applyCommand(save, { cmd: "collect_treasure", args: [500] }, afterTreasureCd).ok).toBe(true);
+
+    // gold_statue_conversion: rejects <= 0 and > MAX_GOLD_GOD_QUEST
+    expect(applyCommand(save, { cmd: "gold_statue_conversion", args: [0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "gold_statue_conversion", args: [50000] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "gold_statue_conversion", args: [1000] }, ctx).ok).toBe(true);
+
+    // buy_survival_map: uses SURVIVAL_UNLOCK_MAP_CASH for numeric IDs ignoring forged cost/type
+    expect(applyCommand(save, { cmd: "buy_survival_map", args: ["", 10, "g"] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "buy_survival_map", args: ["99", 0, "g"] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "buy_survival_map", args: ["arena_fire", 0, "g"] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "buy_survival_map", args: ["3", 0, "g"] }, ctx).ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(26); // 46 - 20 cash from SURVIVAL_UNLOCK_MAP_CASH[3]
+
+    // end_quest & pvp_end_attack_new: enforce level locks, no arbitrary units, and loot/xp caps
+    expect(applyCommand(save, { cmd: "end_quest", args: ["100000046", 1, 1000, 100, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "end_quest", args: ["100000002", 1, 1000, 100, 649] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "end_quest", args: ["100000002", 1, 50000, 100, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "pvp_end_attack_new", args: [1, 99999, 100, 0, 0, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "pvp_end_attack_new", args: [1, 1000, 99999, 0, 0, 0] }, ctx).ok).toBe(false);
+
+    // soul_mixer_claim: cannot pay < 2 cash to speed up early
+    expect(applyCommand(save, { cmd: "soul_mixer_mix", args: [508, 512, 649] }, ctx).ok).toBe(true);
+    const cashBeforeMixClaim = save.playerInfo.cash;
+    expect(applyCommand(save, { cmd: "soul_mixer_claim", args: [1, 50, 50] }, ctx).ok).toBe(true);
+    expect(save.playerInfo.cash).toBe(cashBeforeMixClaim - 2);
+
+    // collection_unlock_unit: rejects <= 0 cost in User Mode
+    expect(applyCommand(save, { cmd: "collection_unlock_unit", args: [508, 0, 0] }, ctx).ok).toBe(false);
+    expect(applyCommand(save, { cmd: "collection_unlock_unit", args: [508, -5, 0] }, ctx).ok).toBe(false);
+  });
+});
+
 

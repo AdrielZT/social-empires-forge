@@ -5,6 +5,8 @@ import {
   type CommandPayload,
   type CostType,
   type GameItem,
+  type GoalDef,
+  type MagicSpellDef,
   type MapState,
   type RawMapItemTuple,
   type SaveFile
@@ -14,8 +16,8 @@ import {
   ACTIVATE_NEST_GOLD,
   BUILDING_BLACKSMITH_IDS,
   BUILDING_UNIVERSITY_IDS,
-  COLLECT_MULTIPLIERS,
   COLLECT_VARIABLE_IDS,
+  DAILY_BONUS_COOLDOWN_SEC,
   DRAGON_NEST_HAS_EGG,
   DRAGON_NEST_IDS,
   DRAGON_STEP_CASH_BIG,
@@ -23,20 +25,23 @@ import {
   GOLD_ORE_IDS,
   ID_BUILDING_REGEN_GOLD,
   ID_BUILDING_REGEN_STONE,
+  MAX_GOAL_REWARD_FALLBACK,
   MONSTER_NEST_IDS,
   MONSTER_STEP_CASH,
   NEST_STEP_COOLDOWN_SEC,
   NEST_TOTAL_STEPS,
   REGEN_ORE_DURATION_SEC,
+  SOUL_MIXER_SPEEDUP_CASH,
   STONE_ORE_IDS,
   SUBCAT_BUILDING_HOUSE,
+  TREASURE_COOLDOWN_SEC,
   canAfford,
   computeEarlyUnlockCashCost,
   computeEffectiveItemCost,
   computeFarmReplantWoodCost,
   computeLevelFromXp,
   computeMapPopulation,
-  computeMarketPrice,
+  computeMarketTradeGold,
   computeProducerYield,
   computeSellRefund,
   computeTrainingFoodCost,
@@ -46,6 +51,8 @@ import {
   debitResource,
   getTownHallHouseLimit,
   isPlayerOwnedItem,
+  resolveDailyBonusConfig,
+  resolveMarketConfig,
   type ResourceBag
 } from "../economy/formulas.js";
 import { SUBCAT_BUILDING_TOWNHALL } from "../combat/BattleEngine.js";
@@ -66,6 +73,8 @@ export interface CommandExecutionContext {
   nowSec: number;
   adminMode?: boolean;
   activeMapIndex?: number;
+  magicsById?: ReadonlyMap<number, MagicSpellDef>;
+  goalsById?: ReadonlyMap<number, GoalDef>;
 }
 
 export interface CommandResult {
@@ -289,6 +298,18 @@ function validatePlacementLimits(
 function toInt(v: unknown, fallback = 0): number {
   const n = Number(v);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function toStrictInt(v: unknown): number | null {
+  if (v === undefined || v === null || typeof v === "boolean") return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && Number.isInteger(n) ? n : null;
+}
+
+function readPositiveGlobal(globals: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
+  const n = Number(globals[key]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 function getStringNumMap(obj: Record<string, unknown>, key: string): Record<string, number> {
@@ -572,6 +593,9 @@ export function applyCommand(
 
       const def = ctx.itemsById.get(itemId);
       if (!def) return { ok: false, error: `Unknown item ${itemId}`, events };
+      if (def.collect <= 0) {
+        return { ok: false, error: `Item ${itemId} is not collectable`, events };
+      }
 
       const tuple = map.items[idx]!;
       const garrison = tuple[6];
@@ -593,7 +617,11 @@ export function applyCommand(
       if (isResourceNode) {
         amount = Math.round(def.collect);
       } else if (isVariableProducer) {
-        const cpIdx = Math.max(1, Math.min(4, Number(attrs.cp ?? multIdxArg) || 2));
+        const savedCp = Math.trunc(Number(attrs.cp ?? 0));
+        if (!ctx.adminMode && (savedCp < 1 || savedCp > 4)) {
+          return { ok: false, error: "Producer building is not activated", events };
+        }
+        const cpIdx = savedCp >= 1 && savedCp <= 4 ? savedCp : Math.max(1, Math.min(4, multIdxArg || 2));
         amount = computeProducerYield(def.collect, Math.max(1, garrison.length), cpIdx);
         attrs.cp = 0;
       } else if (isFarm) {
@@ -612,9 +640,7 @@ export function applyCommand(
           }
         }
       } else {
-        const multIdx = Math.max(0, Math.min(COLLECT_MULTIPLIERS.length - 1, multIdxArg));
-        const mult = COLLECT_MULTIPLIERS[multIdx] ?? 1.0;
-        amount = Math.round(def.collect * mult);
+        amount = Math.round(def.collect);
       }
 
       const resType = def.collectType || "g";
@@ -729,30 +755,53 @@ export function applyCommand(
     case "market_trade_resource":
     case "trade_resource_b": {
       // args: [resource ('w'|'s'|'f'), action ('buy'|'sell'), units (multiple of 100)]
-      const res = String(args[0]) as "w" | "s" | "f";
-      const action = String(args[1]) === "sell" ? "sell" : "buy";
-      const amount = Math.max(100, toInt(args[2], 100));
-      if (res !== "w" && res !== "s" && res !== "f") {
-        return { ok: false, error: `Invalid trade resource ${res}`, events };
+      const rawRes = args[0];
+      if (rawRes !== "w" && rawRes !== "s" && rawRes !== "f") {
+        return { ok: false, error: `Invalid trade resource ${String(rawRes)}`, events };
       }
-      const steps = map.resourcesTraded[res] ?? 0;
-      const unitPrice = computeMarketPrice(res, steps, action);
-      const totalGold = Math.round((unitPrice * amount) / 100);
+      const res = rawRes;
+      const rawAction = args[1];
+      if (rawAction !== "buy" && rawAction !== "sell") {
+        return { ok: false, error: `Invalid trade action ${String(rawAction)}`, events };
+      }
+      const action = rawAction;
+      const amount = args[2] === undefined ? 100 : toStrictInt(args[2]);
+      if (amount === null || amount < 100 || amount > 100_000 || amount % 100 !== 0) {
+        return { ok: false, error: `Invalid trade amount ${String(args[2])}`, events };
+      }
+
+      const lots = amount / 100;
+      const marketCfg = resolveMarketConfig(ctx.globals);
+      const periodSec = Math.max(1, Math.round(marketCfg.periodHours * 3600));
+      const mapRec = map as Record<string, unknown>;
+      const lastTradeTs = Number(mapRec.timestampLastTrade ?? 0);
+      const periodExpired = Number.isFinite(lastTradeTs) && lastTradeTs > 0 && ctx.nowSec - lastTradeTs >= periodSec;
+      const effectiveSteps = periodExpired ? 0 : (map.resourcesTraded[res] ?? 0);
+      const { totalGold, nextSteps } = computeMarketTradeGold(res, effectiveSteps, lots, action, marketCfg);
 
       if (action === "buy") {
         if (!chargeResource(bag, "g", totalGold, ctx.adminMode)) {
           return { ok: false, error: "Insufficient gold", events };
         }
         creditResource(bag, res, amount);
-        map.resourcesTraded[res] = steps + Math.round(amount / 100);
       } else {
         // PR #48 fix: remove `amount` of resource (not `sell_cost`) and credit gold
         if (!chargeResource(bag, res, amount, ctx.adminMode)) {
           return { ok: false, error: "Insufficient resource", events };
         }
         creditResource(bag, "g", totalGold);
-        map.resourcesTraded[res] = steps - Math.round(amount / 100);
       }
+
+      if (periodExpired) {
+        map.resourcesTraded = {};
+        mapRec.numTradesDone = 0;
+        mapRec.timestampLastTrade = ctx.nowSec;
+      } else if (!Number.isFinite(lastTradeTs) || lastTradeTs <= 0) {
+        mapRec.timestampLastTrade = ctx.nowSec;
+      }
+      map.resourcesTraded[res] = nextSteps;
+      mapRec.numTradesDone = Math.max(0, toInt(mapRec.numTradesDone, 0)) + lots;
+
       commitBag(save, map, bag);
       events.push({ type: "sfx", name: "Collection2Sound" });
       return { ok: true, events };
@@ -847,18 +896,33 @@ export function applyCommand(
       const tx = toInt(args[0]);
       const ty = toInt(args[1]);
       const bId = toInt(args[2]);
-      const queueIndex = toInt(args[3], 0);
+      const queueIndex = args[3] === undefined ? 0 : toStrictInt(args[3]);
       const idx = findItemIndex(map, tx, ty, bId);
       if (idx < 0) return { ok: false, error: "Training building not found", events };
       const attrs = map.items[idx]![7];
       const queue = Array.isArray(attrs.queue) ? (attrs.queue as number[]) : [];
-      if (queueIndex < 0 || queueIndex >= queue.length) return { ok: false, error: "Invalid queue index", events };
+      if (queueIndex === null || queueIndex < 0 || queueIndex >= queue.length) {
+        return { ok: false, error: "Invalid queue index", events };
+      }
       const [unitId] = queue.splice(queueIndex, 1);
       attrs.queue = queue;
-      if (unitId !== undefined) {
+      if (queue.length === 0) {
+        attrs.queueStart = 0;
+      } else if (queueIndex === 0) {
+        attrs.queueStart = ctx.nowSec;
+      }
+      if (!ctx.adminMode && unitId !== undefined) {
         const unitDef = ctx.itemsById.get(unitId);
         if (unitDef) {
-          creditResource(bag, unitDef.costType, unitDef.cost);
+          const refundCost = computeEffectiveItemCost(unitDef, {
+            hasBlacksmith: hasAnyBuilding(map, BUILDING_BLACKSMITH_IDS),
+            hasUniversity: hasAnyBuilding(map, BUILDING_UNIVERSITY_IDS)
+          });
+          const foodRefund = computeTrainingFoodCost(unitDef, Number(ctx.globals.FOOD_PER_GOLD_INTRAINING ?? 0.25));
+          creditResource(bag, unitDef.costType, refundCost);
+          if (foodRefund > 0) {
+            creditResource(bag, "f", foodRefund);
+          }
           commitBag(save, map, bag);
         }
       }
@@ -869,14 +933,26 @@ export function applyCommand(
       const tx = toInt(args[0]);
       const ty = toInt(args[1]);
       const bId = toInt(args[2]);
-      const cashCost = Math.max(1, toInt(args[3], 1));
       const idx = findItemIndex(map, tx, ty, bId);
       if (idx < 0) return { ok: false, error: "Training building not found", events };
+      const attrs = map.items[idx]![7];
+      const queue = Array.isArray(attrs.queue) ? (attrs.queue as number[]) : [];
+      if (queue.length === 0) {
+        return { ok: false, error: "Queue empty", events };
+      }
+      let cashCost = 1;
+      if (args[3] !== undefined) {
+        const parsedCost = toStrictInt(args[3]);
+        if (!ctx.adminMode && (parsedCost === null || parsedCost <= 0)) {
+          return { ok: false, error: `Invalid speed up cost ${String(args[3])}`, events };
+        }
+        cashCost = parsedCost !== null && parsedCost > 0 ? parsedCost : 1;
+      }
       if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
       }
       commitBag(save, map, bag);
-      map.items[idx]![7].queueStart = 0;
+      attrs.queueStart = 0;
       return { ok: true, events };
     }
 
@@ -1077,9 +1153,32 @@ export function applyCommand(
     }
 
     case "buy_magic": {
-      const magicId = toInt(args[0]);
-      const cost = toInt(args[1], 0);
-      const costType = (String(args[2] ?? "g") as "g" | "c") || "g";
+      const magicId = toStrictInt(args[0]);
+      if (magicId === null || magicId <= 0) {
+        return { ok: false, error: `Invalid magic ${String(args[0])}`, events };
+      }
+      const rawCostType = args[2] === undefined ? "g" : args[2];
+      if (rawCostType !== "g" && rawCostType !== "c") {
+        return { ok: false, error: `Invalid magic cost type ${String(rawCostType)}`, events };
+      }
+      const costType = rawCostType;
+      let cost: number;
+      if (ctx.magicsById) {
+        const spell = ctx.magicsById.get(magicId);
+        if (!spell) {
+          return { ok: false, error: `Unknown magic ${magicId}`, events };
+        }
+        cost = Math.max(0, Math.round(costType === "c" ? spell.unlockCostCash : spell.unlockCostGold));
+        if (!ctx.adminMode && cost <= 0) {
+          return { ok: false, error: `Magic ${magicId} has no valid ${costType} unlock cost`, events };
+        }
+      } else {
+        const parsedCost = toStrictInt(args[1]);
+        if (!ctx.adminMode && (parsedCost === null || parsedCost <= 0)) {
+          return { ok: false, error: `Invalid magic cost ${String(args[1])}`, events };
+        }
+        cost = parsedCost !== null && parsedCost > 0 ? parsedCost : 0;
+      }
       if (!chargeResource(bag, costType, cost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient resources for magic", events };
       }
@@ -1090,8 +1189,24 @@ export function applyCommand(
     }
 
     case "use_magic": {
-      const magicId = toInt(args[0]);
-      const manaCost = Math.max(0, toInt(args[1], 0));
+      const magicId = toStrictInt(args[0]);
+      if (magicId === null || magicId <= 0) {
+        return { ok: false, error: `Invalid magic ${String(args[0])}`, events };
+      }
+      let manaCost: number;
+      if (ctx.magicsById) {
+        const spell = ctx.magicsById.get(magicId);
+        if (!spell) {
+          return { ok: false, error: `Unknown magic ${magicId}`, events };
+        }
+        manaCost = Math.max(1, Math.round(spell.mana));
+      } else {
+        const parsedMana = toStrictInt(args[1]);
+        if (!ctx.adminMode && (parsedMana === null || parsedMana <= 0)) {
+          return { ok: false, error: `Invalid mana cost ${String(args[1])}`, events };
+        }
+        manaCost = parsedMana !== null && parsedMana > 0 ? parsedMana : 0;
+      }
       if (!ctx.adminMode) {
         if (bag.mana < manaCost) return { ok: false, error: "Insufficient mana", events };
         bag.mana -= manaCost;
@@ -1105,27 +1220,46 @@ export function applyCommand(
 
     case "resurrect_hero": {
       // PR #48 fix: potion flag is "0"/"1" string where "0" must be falsy
-      const unitId = toInt(args[0]);
+      const unitId = toStrictInt(args[0]);
+      if (unitId === null || unitId <= 0) {
+        return { ok: false, error: `Invalid unit ${String(args[0])}`, events };
+      }
       const tx = toInt(args[1], 50);
       const ty = toInt(args[2], 50);
       const usePotion = String(args[3] ?? "0") === "1";
-      const goldCost = Math.max(0, toInt(args[4], Number(ctx.globals.RESURRECT_COST_MULT ?? 500)));
+
+      const deadHeroes = getStringNumMap(save.privateState, "deadHeroes");
+      const graveyard = getStringNumMap(save.privateState, "graveyard");
+      const key = String(unitId);
+      const inDeadHeroes = Number(deadHeroes[key] ?? 0) > 0;
+      const inGraveyard = Number(graveyard[key] ?? 0) > 0;
+      if (!ctx.adminMode && !inDeadHeroes && !inGraveyard) {
+        return { ok: false, error: `Unit ${unitId} is not awaiting resurrection`, events };
+      }
+
+      const unitDef = ctx.itemsById.get(unitId);
+      const potionUnits = Math.max(1, Math.trunc(unitDef?.potion ?? 1));
+      const goldCost = potionUnits * readPositiveGlobal(ctx.globals, "RESURRECT_COST_MULT", 500);
 
       if (!ctx.adminMode) {
         if (usePotion) {
           const potions = Number(save.privateState.potion ?? 0);
-          if (potions <= 0) return { ok: false, error: "No resurrection potions", events };
-          save.privateState.potion = potions - 1;
+          if (!Number.isFinite(potions) || potions < potionUnits) {
+            return { ok: false, error: "No resurrection potions", events };
+          }
+          save.privateState.potion = potions - potionUnits;
         } else if (!debitResource(bag, "g", goldCost)) {
           return { ok: false, error: "Insufficient gold", events };
         }
       }
 
-      const deadHeroes = getStringNumMap(save.privateState, "deadHeroes");
-      delete deadHeroes[String(unitId)];
-      const graveyard = getStringNumMap(save.privateState, "graveyard");
-      if ((graveyard[String(unitId)] ?? 0) > 1) graveyard[String(unitId)]!--;
-      else delete graveyard[String(unitId)];
+      if (inDeadHeroes) {
+        delete deadHeroes[key];
+      }
+      if (inGraveyard) {
+        if ((graveyard[key] ?? 0) > 1) graveyard[key]!--;
+        else delete graveyard[key];
+      }
 
       map.items.push([unitId, tx, ty, 4, ctx.nowSec, 0, [], {}]);
       commitBag(save, map, bag);
@@ -1140,34 +1274,80 @@ export function applyCommand(
 
     case "complete_goal":
     case "reward_goal": {
-      const goalId = toInt(args[0]);
-      const rewardGold = toInt(args[1], 0);
-      const rewardXp = toInt(args[2], 0);
+      const goalId = toStrictInt(args[0]);
+      if (goalId === null || goalId <= 0) {
+        return { ok: false, error: `Invalid goal ${String(args[0])}`, events };
+      }
+      const goalDef = ctx.goalsById?.get(goalId);
+      if (ctx.goalsById && (!goalDef || goalDef.types === "none")) {
+        return { ok: false, error: `Unknown goal ${goalId}`, events };
+      }
+
+      if (cmd === "reward_goal") {
+        const rewarded = Array.isArray(save.privateState.rewardedMissions)
+          ? (save.privateState.rewardedMissions as number[])
+          : [];
+        if (rewarded.includes(goalId)) {
+          return { ok: false, error: `Goal ${goalId} already rewarded`, events };
+        }
+
+        let rewardGold: number;
+        let rewardXp: number;
+        if (ctx.goalsById && goalDef) {
+          rewardGold = Math.max(0, Math.round(goalDef.reward));
+          rewardXp = Math.max(0, Math.round(goalDef.reward));
+        } else {
+          const parsedGold = args[1] === undefined ? 0 : toStrictInt(args[1]);
+          const parsedXp = args[2] === undefined ? 0 : toStrictInt(args[2]);
+          if (parsedGold === null || parsedGold < 0 || (!ctx.adminMode && parsedGold > MAX_GOAL_REWARD_FALLBACK)) {
+            return { ok: false, error: `Invalid goal gold reward ${String(args[1])}`, events };
+          }
+          if (parsedXp === null || parsedXp < 0 || (!ctx.adminMode && parsedXp > MAX_GOAL_REWARD_FALLBACK)) {
+            return { ok: false, error: `Invalid goal XP reward ${String(args[2])}`, events };
+          }
+          rewardGold = parsedGold;
+          rewardXp = parsedXp;
+        }
+
+        const completed = Array.isArray(save.privateState.completedMissions)
+          ? (save.privateState.completedMissions as number[])
+          : [];
+        if (!completed.includes(goalId)) completed.push(goalId);
+        save.privateState.completedMissions = completed;
+
+        rewarded.push(goalId);
+        save.privateState.rewardedMissions = rewarded;
+        creditResource(bag, "g", rewardGold);
+        commitBag(save, map, bag);
+        addXp(save, map, rewardXp, ctx, events);
+        events.push({ type: "sfx", name: "AchievementSound" });
+        return { ok: true, events };
+      }
+
       const completed = Array.isArray(save.privateState.completedMissions)
         ? (save.privateState.completedMissions as number[])
         : [];
       if (!completed.includes(goalId)) completed.push(goalId);
       save.privateState.completedMissions = completed;
-      if (cmd === "reward_goal") {
-        const rewarded = Array.isArray(save.privateState.rewardedMissions)
-          ? (save.privateState.rewardedMissions as number[])
-          : [];
-        if (!rewarded.includes(goalId)) {
-          rewarded.push(goalId);
-          save.privateState.rewardedMissions = rewarded;
-          creditResource(bag, "g", rewardGold);
-          commitBag(save, map, bag);
-          addXp(save, map, rewardXp, ctx, events);
-          events.push({ type: "sfx", name: "AchievementSound" });
-        }
-      }
       return { ok: true, events };
     }
 
     case "collect_treasure": {
       // PR #48 fix: allow skipping non-existent chapters without 4h timer refusal
-      const rewardGold = toInt(args[0], 0);
+      const rewardGold = args[0] === undefined ? 0 : toStrictInt(args[0]);
+      if (rewardGold === null || rewardGold < 0) {
+        return { ok: false, error: `Invalid treasure reward ${String(args[0])}`, events };
+      }
       if (rewardGold > 0) {
+        if (!ctx.adminMode) {
+          const maxGold = readPositiveGlobal(ctx.globals, "MAX_GOLD_QUEST", 25000);
+          if (rewardGold > maxGold) {
+            return { ok: false, error: `Treasure reward ${rewardGold} exceeds max ${maxGold}`, events };
+          }
+          if (map.timestampLastTreasure > 0 && ctx.nowSec - map.timestampLastTreasure < TREASURE_COOLDOWN_SEC) {
+            return { ok: false, error: "Treasure cooldown active", events };
+          }
+        }
         creditResource(bag, "g", rewardGold);
         map.timestampLastTreasure = ctx.nowSec;
         commitBag(save, map, bag);
@@ -1178,19 +1358,43 @@ export function applyCommand(
     }
 
     case "win_bonus": {
-      const rewardGold = toInt(args[0], 500);
-      const rewardCash = toInt(args[1], 0);
-      creditResource(bag, "g", rewardGold);
-      creditResource(bag, "c", rewardCash);
+      if (!ctx.adminMode) {
+        const lastBonusTs = Number(save.privateState.timestampLastBonus ?? 0);
+        if (Number.isFinite(lastBonusTs) && lastBonusTs > 0 && ctx.nowSec - lastBonusTs < DAILY_BONUS_COOLDOWN_SEC) {
+          return { ok: false, error: "Daily bonus cooldown active", events };
+        }
+      }
+      const { entries, heroes } = resolveDailyBonusConfig(ctx.globals);
+      const rawDay = toInt(save.privateState.bonusNextId, 0);
+      const dayIdx = ((rawDay % entries.length) + entries.length) % entries.length;
+      const reward = entries[dayIdx]!;
+      if (reward.type === "hero") {
+        const heroIdx = Math.abs(Math.trunc(ctx.nowSec / DAILY_BONUS_COOLDOWN_SEC) + dayIdx) % heroes.length;
+        const heroId = heroes[heroIdx]!;
+        map.store[String(heroId)] = (map.store[String(heroId)] ?? 0) + reward.qty;
+      } else {
+        creditResource(bag, reward.type, reward.qty);
+      }
       save.privateState.timestampLastBonus = ctx.nowSec;
-      save.privateState.bonusNextId = (Number(save.privateState.bonusNextId ?? 0) + 1) % 7;
+      save.privateState.bonusNextId = (dayIdx + 1) % entries.length;
       commitBag(save, map, bag);
       events.push({ type: "sfx", name: "AchievementSound" });
       return { ok: true, events };
     }
 
     case "gold_statue_conversion": {
-      const gold = toInt(args[0], 0);
+      const gold = toStrictInt(args[0]);
+      if (gold === null || gold <= 0) {
+        return { ok: false, error: `Invalid gold amount ${String(args[0])}`, events };
+      }
+      const maxGold = readPositiveGlobal(
+        ctx.globals,
+        "MAX_GOLD_GOD_QUEST",
+        readPositiveGlobal(ctx.globals, "MAX_GOLD_QUEST", 35000)
+      );
+      if (!ctx.adminMode && gold > maxGold) {
+        return { ok: false, error: `Gold amount ${gold} exceeds max ${maxGold}`, events };
+      }
       creditResource(bag, "g", gold);
       commitBag(save, map, bag);
       events.push({ type: "sfx", name: "Collection2Sound" });
@@ -1198,10 +1402,15 @@ export function applyCommand(
     }
 
     case "unlock_building": {
-      const buildingId = toInt(args[0]);
+      const buildingId = toStrictInt(args[0]);
+      if (buildingId === null || buildingId <= 0) {
+        return { ok: false, error: `Invalid building ${String(args[0])}`, events };
+      }
       const def = ctx.itemsById.get(buildingId);
-      const canonicalCost = def ? computeEarlyUnlockCashCost(def.minLevel) : 1;
-      const cashCost = args[1] !== undefined ? Math.max(0, toInt(args[1], canonicalCost)) : canonicalCost;
+      if (!def) {
+        return { ok: false, error: `Unknown item ${buildingId}`, events };
+      }
+      const cashCost = computeEarlyUnlockCashCost(def.minLevel);
       if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash", events };
       }
@@ -1464,9 +1673,35 @@ export function applyCommand(
 
     case "buy_survival_map": {
       // PR #48 fix: store actual mapId (not literal string "map_id")
-      const mapId = String(args[0] ?? "");
-      const cost = toInt(args[1], 0);
-      const costType = (String(args[2] ?? "g") as "g" | "c") || "g";
+      const mapId = String(args[0] ?? "").trim();
+      if (!mapId) {
+        return { ok: false, error: "Invalid survival mapId", events };
+      }
+      const rawCostType = args[2] === undefined ? "g" : args[2];
+      if (rawCostType !== "g" && rawCostType !== "c") {
+        return { ok: false, error: `Invalid survival map cost type ${String(rawCostType)}`, events };
+      }
+      const survivalTable = ctx.globals.SURVIVAL_UNLOCK_MAP_CASH;
+      let costType: "g" | "c" = rawCostType;
+      let cost: number;
+      if (Array.isArray(survivalTable) && /^\d+$/.test(mapId)) {
+        const tableIdx = Number(mapId);
+        if (tableIdx < 0 || tableIdx >= survivalTable.length) {
+          return { ok: false, error: `Invalid survival map index ${mapId}`, events };
+        }
+        const tableVal = Number(survivalTable[tableIdx]);
+        if (!Number.isFinite(tableVal) || tableVal < 0) {
+          return { ok: false, error: `Invalid survival map price for ${mapId}`, events };
+        }
+        costType = "c";
+        cost = Math.trunc(tableVal);
+      } else {
+        const parsedCost = toStrictInt(args[1]);
+        if (!ctx.adminMode && (parsedCost === null || parsedCost <= 0)) {
+          return { ok: false, error: `Invalid survival map cost ${String(args[1])}`, events };
+        }
+        cost = parsedCost !== null && parsedCost > 0 ? parsedCost : 0;
+      }
       if (!chargeResource(bag, costType, cost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient resources", events };
       }
@@ -1477,11 +1712,51 @@ export function applyCommand(
     }
 
     case "end_quest": {
-      const questId = String(args[0] ?? "");
+      const questId = String(args[0] ?? "").trim();
+      if (!questId) {
+        return { ok: false, error: "Invalid questId", events };
+      }
       const won = Boolean(Number(args[1] ?? 1));
-      const goldReward = toInt(args[2], 0);
-      const xpReward = toInt(args[3], 0);
-      const unitReward = toInt(args[4], 0);
+      const goldReward = args[2] === undefined ? 0 : toStrictInt(args[2]);
+      const xpReward = args[3] === undefined ? 0 : toStrictInt(args[3]);
+      const unitReward = args[4] === undefined ? 0 : toStrictInt(args[4]);
+      if (
+        goldReward === null || goldReward < 0 ||
+        xpReward === null || xpReward < 0 ||
+        unitReward === null || unitReward < 0
+      ) {
+        return { ok: false, error: "Invalid quest reward arguments", events };
+      }
+      if (!ctx.adminMode) {
+        const rawMinLevels = ctx.globals.QUESTS_MIN_LEVELS;
+        if (rawMinLevels && typeof rawMinLevels === "object" && !Array.isArray(rawMinLevels)) {
+          const minLvl = Number((rawMinLevels as Record<string, unknown>)[questId]);
+          if (Number.isFinite(minLvl) && minLvl > 0 && map.level < minLvl) {
+            return { ok: false, error: `Level ${minLvl} required for quest ${questId}`, events };
+          }
+        }
+        if (won) {
+          if (unitReward > 0) {
+            return { ok: false, error: "Arbitrary unit reward is not allowed in user mode", events };
+          }
+          const maxGold = readPositiveGlobal(
+            ctx.globals,
+            "MAX_GOLD_GOD_QUEST",
+            readPositiveGlobal(ctx.globals, "MAX_GOLD_QUEST", 35000)
+          );
+          const maxXp = readPositiveGlobal(
+            ctx.globals,
+            "MAX_XP_GOD_QUEST",
+            readPositiveGlobal(ctx.globals, "MAX_XP_QUEST", 8500)
+          );
+          if (goldReward > maxGold) {
+            return { ok: false, error: `Quest gold reward ${goldReward} exceeds max ${maxGold}`, events };
+          }
+          if (xpReward > maxXp) {
+            return { ok: false, error: `Quest XP reward ${xpReward} exceeds max ${maxXp}`, events };
+          }
+        }
+      }
       map.lastQuestTimes[questId] = ctx.nowSec;
       if (won) {
         map.questTimes[questId] = (map.questTimes[questId] ?? 0) + 1;
@@ -1500,11 +1775,33 @@ export function applyCommand(
     case "end_attack": {
       // PR #48 fix: handle optional food key gracefully, persist attacker wins/honor
       const won = Boolean(Number(args[0] ?? 0));
-      const goldLoot = toInt(args[1], 0);
-      const xpGain = toInt(args[2], 0);
-      const woodLoot = toInt(args[3], 0);
-      const stoneLoot = toInt(args[4], 0);
-      const foodLoot = toInt(args[5], 0);
+      const goldLoot = args[1] === undefined ? 0 : toStrictInt(args[1]);
+      const xpGain = args[2] === undefined ? 0 : toStrictInt(args[2]);
+      const woodLoot = args[3] === undefined ? 0 : toStrictInt(args[3]);
+      const stoneLoot = args[4] === undefined ? 0 : toStrictInt(args[4]);
+      const foodLoot = args[5] === undefined ? 0 : toStrictInt(args[5]);
+      if (
+        goldLoot === null || goldLoot < 0 ||
+        xpGain === null || xpGain < 0 ||
+        woodLoot === null || woodLoot < 0 ||
+        stoneLoot === null || stoneLoot < 0 ||
+        foodLoot === null || foodLoot < 0
+      ) {
+        return { ok: false, error: "Invalid PvP loot arguments", events };
+      }
+      if (!ctx.adminMode) {
+        const maxLoot = readPositiveGlobal(ctx.globals, "MAX_GOLD_ASSAULT", 20000);
+        const maxXp = readPositiveGlobal(ctx.globals, "MAX_XP_QUEST", 7500);
+        if (
+          goldLoot > maxLoot ||
+          woodLoot > maxLoot ||
+          stoneLoot > maxLoot ||
+          foodLoot > maxLoot ||
+          xpGain > maxXp
+        ) {
+          return { ok: false, error: "PvP loot exceeds allowed limits", events };
+        }
+      }
       creditResource(bag, "g", goldLoot);
       creditResource(bag, "w", woodLoot);
       creditResource(bag, "s", stoneLoot);
@@ -1538,7 +1835,10 @@ export function applyCommand(
     }
 
     case "soul_mixer_claim": {
-      const speedUpCash = toInt(args[0], 0);
+      const speedUpCash = args[0] === undefined ? 0 : toStrictInt(args[0]);
+      if (speedUpCash === null || speedUpCash < 0) {
+        return { ok: false, error: `Invalid speed up cash ${String(args[0])}`, events };
+      }
       const ps = save.privateState as unknown as Record<string, unknown>;
       const sm = ps.soulMixer as
         | { unit1: number; unit2: number; resultUnitId: number; startedAt: number; readyAt: number }
@@ -1548,7 +1848,8 @@ export function applyCommand(
       }
       if (!ctx.adminMode && ctx.nowSec < sm.readyAt) {
         if (speedUpCash > 0) {
-          if (!debitResource(bag, "c", speedUpCash)) {
+          const effectiveSpeedUpCash = Math.max(SOUL_MIXER_SPEEDUP_CASH, speedUpCash);
+          if (!debitResource(bag, "c", effectiveSpeedUpCash)) {
             return { ok: false, error: "Insufficient cash to speed up Soul Mixer", events };
           }
           commitBag(save, map, bag);
@@ -1626,15 +1927,19 @@ export function applyCommand(
 
     case "collection_unlock_unit": {
       // Unlock a unit in Unit Collections (`popupCollections.as`): paid with Cash in User Mode, or free + spawnable in Admin Mode
-      const unitId = toInt(args[0], 0);
-      const cashCost = toInt(args[1], 0);
+      const unitId = toStrictInt(args[0]);
+      const cashCostParsed = args[1] === undefined ? 0 : toStrictInt(args[1]);
       const alsoSpawn = toInt(args[2], 0) === 1;
       const spawnTx = toInt(args[3], 50);
       const spawnTy = toInt(args[4], 50);
-      if (unitId <= 0) return { ok: false, error: "Invalid unitId", events };
+      if (unitId === null || unitId <= 0) return { ok: false, error: "Invalid unitId", events };
       if (alsoSpawn && !ctx.adminMode) {
         return { ok: false, error: "Admin mode required to spawn collection unit", events };
       }
+      if (!ctx.adminMode && (cashCostParsed === null || cashCostParsed <= 0)) {
+        return { ok: false, error: `Invalid collection unlock cost ${String(args[1])}`, events };
+      }
+      const cashCost = cashCostParsed !== null && cashCostParsed > 0 ? cashCostParsed : 0;
       if (!chargeResource(bag, "c", cashCost, ctx.adminMode)) {
         return { ok: false, error: "Insufficient cash to unlock collection unit", events };
       }
